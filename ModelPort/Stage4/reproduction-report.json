@@ -1,0 +1,376 @@
+{
+  "torch": "2.10.0+cpu",
+  "native_prediction_executed": false,
+  "authentication_approved": false,
+  "passed": true,
+  "cases": [
+    {
+      "model": "FacePrintArcFace",
+      "case": "zero",
+      "source_diff": {
+        "faceprint": {
+          "max_abs": 0.0006788894534111023,
+          "mean_abs": 0.00011449963494669646,
+          "cosine": 0.9999945660151142,
+          "bitwise_equal": false
+        },
+        "confidence": {
+          "max_abs": 0.0003197789192199707,
+          "mean_abs": 0.0003197789192199707,
+          "cosine": null,
+          "bitwise_equal": false
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "FacePrintArcFace",
+      "case": "mid",
+      "source_diff": {
+        "faceprint": {
+          "max_abs": 0.0006722286343574524,
+          "mean_abs": 0.00016762016457505524,
+          "cosine": 0.9999890428384551,
+          "bitwise_equal": false
+        },
+        "confidence": {
+          "max_abs": 6.951391696929932e-05,
+          "mean_abs": 6.951391696929932e-05,
+          "cosine": null,
+          "bitwise_equal": false
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "FacePrintArcFace",
+      "case": "gradient",
+      "source_diff": {
+        "faceprint": {
+          "max_abs": 0.0011897468939423561,
+          "mean_abs": 0.00032816242310218513,
+          "cosine": 0.9999572804971766,
+          "bitwise_equal": false
+        },
+        "confidence": {
+          "max_abs": 0.00037260353565216064,
+          "mean_abs": 0.00037260353565216064,
+          "cosine": null,
+          "bitwise_equal": false
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "FacePrintArcFace",
+      "case": "noise",
+      "source_diff": {
+        "faceprint": {
+          "max_abs": 0.00042327120900154114,
+          "mean_abs": 0.00011643292236840352,
+          "cosine": 0.9999944713686761,
+          "bitwise_equal": false
+        },
+        "confidence": {
+          "max_abs": 9.238719940185547e-05,
+          "mean_abs": 9.238719940185547e-05,
+          "cosine": null,
+          "bitwise_equal": false
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "FacePrintArcFace",
+      "case": "white",
+      "source_diff": {
+        "faceprint": {
+          "max_abs": 0.0006823763251304626,
+          "mean_abs": 0.00016796599084045738,
+          "cosine": 0.9999883060821596,
+          "bitwise_equal": false
+        },
+        "confidence": {
+          "max_abs": 0.00026223063468933105,
+          "mean_abs": 0.00026223063468933105,
+          "cosine": null,
+          "bitwise_equal": false
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "FacePrintArcFace",
+      "case": "checker",
+      "source_diff": {
+        "faceprint": {
+          "max_abs": 0.0009455904364585876,
+          "mean_abs": 0.00025903424830175936,
+          "cosine": 0.9999723387233422,
+          "bitwise_equal": false
+        },
+        "confidence": {
+          "max_abs": 0.00019043684005737305,
+          "mean_abs": 0.00019043684005737305,
+          "cosine": null,
+          "bitwise_equal": false
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "FacePrintArcFace",
+      "case": "low_gradient",
+      "source_diff": {
+        "faceprint": {
+          "max_abs": 0.0007220283150672913,
+          "mean_abs": 0.00017416689661331475,
+          "cosine": 0.999987533960782,
+          "bitwise_equal": false
+        },
+        "confidence": {
+          "max_abs": 0.0004961490631103516,
+          "mean_abs": 0.0004961490631103516,
+          "cosine": null,
+          "bitwise_equal": false
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "FacePrintArcFace",
+      "case": "center_square",
+      "source_diff": {
+        "faceprint": {
+          "max_abs": 0.0004903152585029602,
+          "mean_abs": 0.00011452824401203543,
+          "cosine": 0.9999947687259167,
+          "bitwise_equal": false
+        },
+        "confidence": {
+          "max_abs": 0.0003210008144378662,
+          "mean_abs": 0.0003210008144378662,
+          "cosine": null,
+          "bitwise_equal": false
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "AntiSpoofLiveness",
+      "case": "zero",
+      "source_diff": {
+        "liveness_score": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        },
+        "embedding": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": 1.0,
+          "bitwise_equal": true
+        },
+        "log_cosine": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "AntiSpoofLiveness",
+      "case": "mid",
+      "source_diff": {
+        "liveness_score": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        },
+        "embedding": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": 1.0000000000000002,
+          "bitwise_equal": true
+        },
+        "log_cosine": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "AntiSpoofLiveness",
+      "case": "gradient",
+      "source_diff": {
+        "liveness_score": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        },
+        "embedding": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": 1.0000000000000002,
+          "bitwise_equal": true
+        },
+        "log_cosine": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "AntiSpoofLiveness",
+      "case": "noise",
+      "source_diff": {
+        "liveness_score": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        },
+        "embedding": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": 1.0000000000000004,
+          "bitwise_equal": true
+        },
+        "log_cosine": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "AntiSpoofLiveness",
+      "case": "white",
+      "source_diff": {
+        "liveness_score": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        },
+        "embedding": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": 1.0,
+          "bitwise_equal": true
+        },
+        "log_cosine": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "AntiSpoofLiveness",
+      "case": "checker",
+      "source_diff": {
+        "liveness_score": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        },
+        "embedding": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": 1.0000000000000002,
+          "bitwise_equal": true
+        },
+        "log_cosine": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "AntiSpoofLiveness",
+      "case": "low_gradient",
+      "source_diff": {
+        "liveness_score": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        },
+        "embedding": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": 1.0000000000000002,
+          "bitwise_equal": true
+        },
+        "log_cosine": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    },
+    {
+      "model": "AntiSpoofLiveness",
+      "case": "center_square",
+      "source_diff": {
+        "liveness_score": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        },
+        "embedding": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": 1.0000000000000004,
+          "bitwise_equal": true
+        },
+        "log_cosine": {
+          "max_abs": 0.0,
+          "mean_abs": 0.0,
+          "cosine": null,
+          "bitwise_equal": true
+        }
+      },
+      "fixture_ok": true,
+      "source_ok": true
+    }
+  ]
+}

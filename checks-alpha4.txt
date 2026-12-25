@@ -1,0 +1,4 @@
+macOS Swift parsing passed; SDK typecheck not performed.
+plist version 0.2.0
+CI jobs ['macos-intel', 'offline-core']
+OpenCV 4.13.0 detector: True recognizer: True

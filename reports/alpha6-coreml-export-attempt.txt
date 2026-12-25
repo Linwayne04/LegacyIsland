@@ -1,0 +1,2 @@
+coremltools required; see ModelPort/README.md
+exit=1

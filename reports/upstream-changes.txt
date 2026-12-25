@@ -1,0 +1,21 @@
+Modified: 15
+Added: 3
+M Packaging/build_pkg.sh
+M RecognizeMe/Agent/AgentPermissionsAndLoginItem.swift
+M RecognizeMe/Agent/FirstLaunchSetupView.swift
+M RecognizeMe/Agent/LockScreenUnlockAgent.swift
+M RecognizeMe/Capture/CaptureCoordinator.swift
+M RecognizeMe/Capture/Engine/FaceCaptureTypes.swift
+M RecognizeMe/ContentView.swift
+M RecognizeMe/LockScreen/LockScreenIslandController.swift
+M RecognizeMe/LockScreen/LockScreenIslandViews.swift
+M RecognizeMe/Notch/CaptureRingAndCheckmarkView.swift
+M RecognizeMe/Pipeline/Models/FacePrintTypes.swift
+M RecognizeMe/Pipeline/RecognitionPipelineRuntime.swift
+M RecognizeMe/RecognizeMeApp.swift
+M RecognizeMeSettings/PrefPaneViewModel.swift
+M RecognizeMeSettings/RecognizeMePrefPaneView.swift
+A RecognizeMe/Agent/LegacyIslandBridge.swift
+A RecognizeMe/Pipeline/RMPlatform.swift
+A RecognizeMeShared/RMLegacyViews.swift
+PASS: protected adjudication, matching, PAD, password injector, unlock gate, calibration, IPC and model verifier files unchanged.

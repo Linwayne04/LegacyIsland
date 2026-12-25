@@ -1,0 +1,20 @@
+{
+  "modified_alpha7_files": [
+    ".github/workflows/recognizeme-probe.yml",
+    "Packaging/Info.plist",
+    "Upstream/RecognizeMe/RecognizeMe/LockScreen/LockScreenIslandPanelController.swift",
+    "Upstream/RecognizeMe/RecognizeMe/RecognizeMeApp.swift",
+    "Upstream/RecognizeMe/RecognizeMe/Tutorial/TutorialAnimationView.swift",
+    "Upstream/RecognizeMe/RecognizeMe/Tutorial/TutorialLayoutConstants.swift",
+    "Upstream/RecognizeMe/RecognizeMe/Tutorial/TutorialView.swift",
+    "Upstream/RecognizeMe/RecognizeMeSettings/RecognizeMePrefPane.swift",
+    "Upstream/RecognizeMe/RecognizeMeShared/Localization.swift",
+    "scripts/build-macos.sh",
+    "scripts/compile-recognizeme-source.sh"
+  ],
+  "preserved_security_and_model_files": 63,
+  "original_xcproj_unchanged": true,
+  "research_models_unchanged": true,
+  "native_sdk_compiled": false,
+  "authentication_approved": false
+}

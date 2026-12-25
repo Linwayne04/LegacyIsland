@@ -1,0 +1,83 @@
+[0/1] Planning build
+Building for debugging...
+[0/9] Write sources
+[4/9] Write swift-version--1BA0962812E73E12.txt
+[6/12] Compiling IslandCore Research.swift
+[7/12] Emitting module IslandCore
+[8/12] Compiling IslandCore Activity.swift
+[9/13] Compiling IslandCore FaceEvent.swift
+[10/27] Wrapping AST for IslandCore for debugging
+[12/37] Compiling LegacyIsland main.swift
+[13/37] Emitting module LegacyIsland
+[14/38] Compiling rmresearch main.swift
+[15/38] Emitting module rmresearch
+[16/38] Write Objects.LinkFileList
+[20/37] Compiling islandctl main.swift
+[21/37] Emitting module islandctl
+[22/37] Write Objects.LinkFileList
+[24/37] Compiling IslandCoreTests FaceEventTests.swift
+[25/37] Compiling IslandCoreTests ActivityTests.swift
+[26/37] Emitting module IslandCoreTests
+[27/37] Compiling IslandCoreTests ResearchTests.swift
+[28/37] /mnt/data/alpha7-build/LegacyIsland/.build/x86_64-unknown-linux-gnu/debug/LegacyIslandPackageDiscoveredTests.derived/all-discovered-tests.swift
+[29/38] Write sources
+[31/41] Compiling LegacyIslandPackageDiscoveredTests IslandCoreTests.swift
+[32/41] Compiling LegacyIslandPackageDiscoveredTests all-discovered-tests.swift
+[33/41] Emitting module LegacyIslandPackageDiscoveredTests
+[33/42] Linking LegacyIsland
+[34/42] Linking rmresearch
+[36/39] Write Objects.LinkFileList
+[37/39] Linking islandctl
+[38/39] Linking LegacyIslandPackageTests.xctest
+Build complete! (1.90s)
+Test Suite 'All tests' started at 2026-12-03 07:23:19.727
+Test Suite 'debug.xctest' started at 2026-12-03 07:23:19.729
+Test Suite 'ActivityTests' started at 2026-12-03 07:23:19.729
+Test Case 'ActivityTests.testBoundedQueue' started at 2026-12-03 07:23:19.729
+Test Case 'ActivityTests.testBoundedQueue' passed (0.001 seconds)
+Test Case 'ActivityTests.testInvalidInput' started at 2026-12-03 07:23:19.730
+Test Case 'ActivityTests.testInvalidInput' passed (0.0 seconds)
+Test Case 'ActivityTests.testJSONRoundTrip' started at 2026-12-03 07:23:19.730
+Test Case 'ActivityTests.testJSONRoundTrip' passed (0.001 seconds)
+Test Case 'ActivityTests.testPriorityAndExpiry' started at 2026-12-03 07:23:19.731
+Test Case 'ActivityTests.testPriorityAndExpiry' passed (0.0 seconds)
+Test Case 'ActivityTests.testUpdateAndTie' started at 2026-12-03 07:23:19.731
+Test Case 'ActivityTests.testUpdateAndTie' passed (0.0 seconds)
+Test Suite 'ActivityTests' passed at 2026-12-03 07:23:19.731
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.002 (0.002) seconds
+Test Suite 'FaceEventTests' started at 2026-12-03 07:23:19.731
+Test Case 'FaceEventTests.testCandidateDisplayOnly' started at 2026-12-03 07:23:19.731
+Test Case 'FaceEventTests.testCandidateDisplayOnly' passed (0.0 seconds)
+Test Case 'FaceEventTests.testInvalidProgress' started at 2026-12-03 07:23:19.732
+Test Case 'FaceEventTests.testInvalidProgress' passed (0.0 seconds)
+Test Case 'FaceEventTests.testPriorityAndCleanup' started at 2026-12-03 07:23:19.732
+Test Case 'FaceEventTests.testPriorityAndCleanup' passed (0.0 seconds)
+Test Case 'FaceEventTests.testStopped' started at 2026-12-03 07:23:19.732
+Test Case 'FaceEventTests.testStopped' passed (0.0 seconds)
+Test Case 'FaceEventTests.testVersionAndUnknownPhase' started at 2026-12-03 07:23:19.732
+Test Case 'FaceEventTests.testVersionAndUnknownPhase' passed (0.0 seconds)
+Test Suite 'FaceEventTests' passed at 2026-12-03 07:23:19.732
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'ResearchTests' started at 2026-12-03 07:23:19.732
+Test Case 'ResearchTests.testActualManifest' started at 2026-12-03 07:23:19.732
+Test Case 'ResearchTests.testActualManifest' passed (0.008 seconds)
+Test Case 'ResearchTests.testInvalidResearchVersionAndPhase' started at 2026-12-03 07:23:19.740
+Test Case 'ResearchTests.testInvalidResearchVersionAndPhase' passed (0.0 seconds)
+Test Case 'ResearchTests.testModelPins' started at 2026-12-03 07:23:19.740
+Test Case 'ResearchTests.testModelPins' passed (0.0 seconds)
+Test Case 'ResearchTests.testNumericGate' started at 2026-12-03 07:23:19.740
+Test Case 'ResearchTests.testNumericGate' passed (0.0 seconds)
+Test Case 'ResearchTests.testResearchAndFaceActivityCoexist' started at 2026-12-03 07:23:19.741
+Test Case 'ResearchTests.testResearchAndFaceActivityCoexist' passed (0.0 seconds)
+Test Case 'ResearchTests.testResearchEventIsolation' started at 2026-12-03 07:23:19.741
+Test Case 'ResearchTests.testResearchEventIsolation' passed (0.1 seconds)
+Test Suite 'ResearchTests' passed at 2026-12-03 07:23:19.841
+	 Executed 6 tests, with 0 failures (0 unexpected) in 0.109 (0.109) seconds
+Test Suite 'debug.xctest' passed at 2026-12-03 07:23:19.841
+	 Executed 16 tests, with 0 failures (0 unexpected) in 0.112 (0.112) seconds
+Test Suite 'All tests' passed at 2026-12-03 07:23:19.841
+	 Executed 16 tests, with 0 failures (0 unexpected) in 0.112 (0.112) seconds
+◇ Test run started.
+↳ Testing Library Version: 6.2.1 (c9d57c83568b06d)
+↳ Target Platform: x86_64-unknown-linux-gnu
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

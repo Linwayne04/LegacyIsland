@@ -1,0 +1,21 @@
+NON-COMMERCIAL RESEARCH USE LICENSE
+
+Copyright (c) 2026 RecognizeMe / RyouDYFZ
+
+This model (`AntiSpoofLiveness` v1.0.0), its weights (`AntiSpoofLiveness.mlpackage`,
+`AntiSpoofLiveness_fp32.mlpackage`), and accompanying evaluation/training scripts are
+released strictly for NON-COMMERCIAL RESEARCH AND PERSONAL EDUCATIONAL USE ONLY.
+
+Upstream Dataset Attribution & Restriction:
+This model was trained exclusively on the CelebA-Spoof dataset
+(ZhangYuanhan-AI/CelebA-Spoof, https://github.com/ZhangYuanhan-AI/CelebA-Spoof),
+which is restricted to non-commercial research purposes only. Any commercial use,
+redistribution for commercial gain, or deployment in commercial products is strictly
+prohibited unless separate commercial authorization is obtained from the upstream
+CelebA-Spoof copyright holders.
+
+THE MODEL AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR
+A PARTICULAR PURPOSE, SECURITY, OR NON-INFRINGEMENT. Known failure modes (including
+full-screen borderless HD monitor replay and hyper-realistic 3D silicone masks) are
+documented in MODEL_CARD.md.

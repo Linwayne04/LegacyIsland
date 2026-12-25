@@ -1,0 +1,69 @@
+[0/1] Planning build
+Building for debugging...
+[0/19] Write sources
+[4/19] Write swift-version--1BA0962812E73E12.txt
+[6/21] Compiling IslandCore FaceEvent.swift
+[7/21] Emitting module IslandCore
+[8/24] Wrapping AST for IslandCore for debugging
+[10/29] Emitting module LegacyIsland
+[11/29] Compiling LegacyIsland main.swift
+[12/29] Write Objects.LinkFileList
+[14/29] Emitting module IslandCoreTests
+[15/29] Compiling IslandCoreTests ActivityTests.swift
+[16/29] Compiling IslandCoreTests FaceEventTests.swift
+[17/30] Emitting module islandctl
+[18/30] Compiling islandctl main.swift
+[20/31] /mnt/data/LegacyIsland/.build/x86_64-unknown-linux-gnu/debug/LegacyIslandPackageDiscoveredTests.derived/all-discovered-tests.swift
+[21/32] Write sources
+[22/32] Wrapping AST for IslandCoreTests for debugging
+[23/32] Wrapping AST for islandctl for debugging
+[24/32] Write Objects.LinkFileList
+[25/35] Linking LegacyIsland
+[27/35] Compiling LegacyIslandPackageDiscoveredTests all-discovered-tests.swift
+[28/35] Compiling LegacyIslandPackageDiscoveredTests IslandCoreTests.swift
+[29/35] Emitting module LegacyIslandPackageDiscoveredTests
+[30/36] /mnt/data/LegacyIsland/.build/x86_64-unknown-linux-gnu/debug/LegacyIslandPackageTests.derived/runner.swift
+[31/37] Write sources
+[32/37] Wrapping AST for LegacyIslandPackageDiscoveredTests for debugging
+[33/39] Linking islandctl
+[35/39] Compiling LegacyIslandPackageTests runner.swift
+[36/39] Emitting module LegacyIslandPackageTests
+[37/39] Write Objects.LinkFileList
+[38/39] Linking LegacyIslandPackageTests.xctest
+Build complete! (2.39s)
+Test Suite 'All tests' started at 2026-12-03 02:33:45.326
+Test Suite 'debug.xctest' started at 2026-12-03 02:33:45.329
+Test Suite 'ActivityTests' started at 2026-12-03 02:33:45.329
+Test Case 'ActivityTests.testBoundedQueue' started at 2026-12-03 02:33:45.329
+Test Case 'ActivityTests.testBoundedQueue' passed (0.002 seconds)
+Test Case 'ActivityTests.testInvalidInput' started at 2026-12-03 02:33:45.331
+Test Case 'ActivityTests.testInvalidInput' passed (0.0 seconds)
+Test Case 'ActivityTests.testJSONRoundTrip' started at 2026-12-03 02:33:45.331
+Test Case 'ActivityTests.testJSONRoundTrip' passed (0.101 seconds)
+Test Case 'ActivityTests.testPriorityAndExpiry' started at 2026-12-03 02:33:45.432
+Test Case 'ActivityTests.testPriorityAndExpiry' passed (0.0 seconds)
+Test Case 'ActivityTests.testUpdateAndTie' started at 2026-12-03 02:33:45.433
+Test Case 'ActivityTests.testUpdateAndTie' passed (0.0 seconds)
+Test Suite 'ActivityTests' passed at 2026-12-03 02:33:45.433
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.104 (0.104) seconds
+Test Suite 'FaceEventTests' started at 2026-12-03 02:33:45.433
+Test Case 'FaceEventTests.testCandidateDisplayOnly' started at 2026-12-03 02:33:45.433
+Test Case 'FaceEventTests.testCandidateDisplayOnly' passed (0.0 seconds)
+Test Case 'FaceEventTests.testInvalidProgress' started at 2026-12-03 02:33:45.433
+Test Case 'FaceEventTests.testInvalidProgress' passed (0.0 seconds)
+Test Case 'FaceEventTests.testPriorityAndCleanup' started at 2026-12-03 02:33:45.433
+Test Case 'FaceEventTests.testPriorityAndCleanup' passed (0.0 seconds)
+Test Case 'FaceEventTests.testStopped' started at 2026-12-03 02:33:45.434
+Test Case 'FaceEventTests.testStopped' passed (0.0 seconds)
+Test Case 'FaceEventTests.testVersionAndUnknownPhase' started at 2026-12-03 02:33:45.434
+Test Case 'FaceEventTests.testVersionAndUnknownPhase' passed (0.0 seconds)
+Test Suite 'FaceEventTests' passed at 2026-12-03 02:33:45.434
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'debug.xctest' passed at 2026-12-03 02:33:45.434
+	 Executed 10 tests, with 0 failures (0 unexpected) in 0.105 (0.105) seconds
+Test Suite 'All tests' passed at 2026-12-03 02:33:45.434
+	 Executed 10 tests, with 0 failures (0 unexpected) in 0.105 (0.105) seconds
+◇ Test run started.
+↳ Testing Library Version: 6.2.1 (c9d57c83568b06d)
+↳ Target Platform: x86_64-unknown-linux-gnu
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

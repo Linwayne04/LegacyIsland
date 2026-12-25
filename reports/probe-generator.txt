@@ -1,0 +1,2 @@
+/tmp/tmp.xSC0eQYHOT/compile-only/RecognizeMe.xcodeproj/project.xcproj
+PASS: isolated source probe configuration

@@ -1,0 +1,32 @@
+# 手動啟動；上傳的只有文字診斷紀錄，沒有未驗證的 app。
+name: RecognizeMe source compile probe
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  compile-only:
+    runs-on: macos-15-intel
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ['12.0', '15.0']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode and SDK availability
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+      - name: Compile only
+        run: bash scripts/compile-recognizeme-source.sh Upstream/RecognizeMe '${{ matrix.target }}'
+      - name: Upload diagnostic logs only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RecognizeMe-compile-${{ matrix.target }}
+          path: |
+            reports/*.log
+            reports/pbx-inventory-*.json
+            reports/*-version.txt
+            reports/sdk-list.txt
+          if-no-files-found: warn

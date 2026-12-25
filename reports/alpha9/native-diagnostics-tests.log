@@ -1,0 +1,11 @@
+test_errors (__main__.DiagnosticTests.test_errors) ... ok
+test_exit_status (__main__.DiagnosticTests.test_exit_status) ... [probe]
+ok
+test_non_mac_refusal (__main__.DiagnosticTests.test_non_mac_refusal) ... ok
+test_plan (__main__.DiagnosticTests.test_plan) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 1.095s
+
+OK
+macOS / Apple SDK required

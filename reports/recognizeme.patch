@@ -1,0 +1,931 @@
+--- a/Packaging/build_pkg.sh
++++ b/Packaging/build_pkg.sh
+@@ -208,8 +208,12 @@
+ echo "==> [1/6] Building Release RecognizeMe.app & RecognizeMe.prefPane (build $BUILD_NUM)..."
+ # RecognizeMe embeds Sparkle.xcframework (arm64 + x86_64; no arm64e slice), while
+ # RecognizeMeSettings does not link Sparkle and retains arm64 + arm64e pointer authentication.
+-run_xcodebuild RecognizeMe "arm64"
+-run_xcodebuild RecognizeMeSettings "arm64 arm64e"
++# 移植研究可明確選擇 Intel；預設維持上游 ARM 建置。
++case "${RM_BUILD_ARCH:-arm64}" in
++    x86_64) run_xcodebuild RecognizeMe "x86_64"; run_xcodebuild RecognizeMeSettings "x86_64" ;;
++    arm64) run_xcodebuild RecognizeMe "arm64"; run_xcodebuild RecognizeMeSettings "arm64 arm64e" ;;
++    *) echo "Unsupported RM_BUILD_ARCH" >&2; exit 2 ;;
++esac
+ 
+ APP_SRC="$DERIVED_DATA/Build/Products/Release/RecognizeMe.app"
+ PREFPANE_SRC="$DERIVED_DATA/Build/Products/Release/RecognizeMe.prefPane"
+--- a/RecognizeMe/Agent/AgentPermissionsAndLoginItem.swift
++++ b/RecognizeMe/Agent/AgentPermissionsAndLoginItem.swift
+@@ -9,10 +9,11 @@
+ //    - Resident Login Item registration via `SMAppService.mainApp`
+ //
+ 
++import AppKit
+ import ApplicationServices
+ import AVFoundation
+ import Foundation
+-import Observation
++import Combine
+ import ServiceManagement
+ 
+ nonisolated enum AgentCameraAuthorizationState: String, Codable, Equatable, Sendable {
+@@ -66,12 +67,12 @@
+ }
+ 
+ @MainActor
+-@Observable
+-final class AgentSystemPermissions {
+-    private(set) var cameraState: AgentCameraAuthorizationState = .notDetermined
+-    private(set) var isAccessibilityTrusted: Bool = false
+-    private(set) var loginItemState: AgentLoginItemState = .notRegistered
+-    private(set) var lastLoginItemError: String? = nil
++// Monterey 使用 Combine，僅發布原有 UI 狀態。
++final class AgentSystemPermissions: ObservableObject {
++    @Published private(set) var cameraState: AgentCameraAuthorizationState = .notDetermined
++    @Published private(set) var isAccessibilityTrusted: Bool = false
++    @Published private(set) var loginItemState: AgentLoginItemState = .notRegistered
++    @Published private(set) var lastLoginItemError: String? = nil
+ 
+     var snapshot: AgentPermissionsSnapshot {
+         AgentPermissionsSnapshot(
+@@ -121,6 +122,7 @@
+     }
+ 
+     nonisolated static func currentLoginItemState() -> AgentLoginItemState {
++        guard #available(macOS 13.0, *) else { return .notRegistered }
+         switch SMAppService.mainApp.status {
+         case .enabled: return .enabled
+         case .requiresApproval: return .requiresApproval
+@@ -155,11 +157,18 @@
+     }
+ 
+     func openLoginItemsSettings() {
+-        SMAppService.openSystemSettingsLoginItems()
++        if #available(macOS 13.0, *) { SMAppService.openSystemSettingsLoginItems() }
++        else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.users") { NSWorkspace.shared.open(url) }
+     }
+ 
+     func setLoginItemEnabled(_ enabled: Bool) {
+         lastLoginItemError = nil
++        // Monterey 不宣稱登入項目已註冊，保留手動啟動。
++        guard #available(macOS 13.0, *) else {
++            lastLoginItemError = "Monterey: manage login items manually in System Preferences."
++            refresh()
++            return
++        }
+         do {
+             if enabled {
+                 try SMAppService.mainApp.register()
+--- a/RecognizeMe/Agent/FirstLaunchSetupView.swift
++++ b/RecognizeMe/Agent/FirstLaunchSetupView.swift
+@@ -16,6 +16,7 @@
+ import AppKit
+ import OpenDirectory
+ import SwiftUI
++import Combine
+ 
+ // MARK: - Window Stage & Sizing State
+ 
+@@ -55,9 +56,9 @@
+ }
+ 
+ @MainActor
+-@Observable
+-final class SetupWindowState {
+-    var stage: SetupWindowStage = .permissions
++// Monterey 使用 Combine，僅發布原有 UI 狀態。
++final class SetupWindowState: ObservableObject {
++    @Published var stage: SetupWindowStage = .permissions
+ }
+ 
+ // MARK: - Offline Local macOS Login Password Verifier (OpenDirectory)
+@@ -106,9 +107,9 @@
+ // MARK: - Root Single-Window Container
+ 
+ struct FirstLaunchSetupWindowView: View {
+-    @Bindable var setupState: SetupWindowState
+-    @Bindable var agent: LockScreenUnlockAgent
+-    @Bindable var coordinator: CaptureCoordinator
++    @ObservedObject var setupState: SetupWindowState
++    @ObservedObject var agent: LockScreenUnlockAgent
++    @ObservedObject var coordinator: CaptureCoordinator
+     @Environment(\.colorScheme) private var colorScheme
+ 
+     let onPreferredWindowSizeChange: (NSSize, Bool) -> Void
+@@ -188,10 +189,10 @@
+                     .animation(.easeInOut(duration: 0.30), value: isCapturing)
+             }
+         }
+-        .onChange(of: setupState.stage) { _, newStage in
++        .onChange(of: setupState.stage) { newStage in
+             onPreferredWindowSizeChange(newStage.defaultContentSize, true)
+         }
+-        .onChange(of: coordinator.step) { _, newStep in
++        .onChange(of: coordinator.step) { newStep in
+             if case .completed = newStep {
+                 Task { await agent.refreshReadinessState() }
+             }
+@@ -219,7 +220,7 @@
+ // MARK: - Step 1: Native macOS Permissions Setup (`Form(.grouped)`)
+ 
+ private struct FirstLaunchPermissionsView: View {
+-    @Bindable var agent: LockScreenUnlockAgent
++    @ObservedObject var agent: LockScreenUnlockAgent
+     let windowWidth: CGFloat
+     let onMeasuredContentSize: (NSSize) -> Void
+     let onContinue: () -> Void
+@@ -296,9 +297,9 @@
+                     }
+                 }
+             }
+-            .formStyle(.grouped)
+-            .scrollDisabled(true)
+-            .scrollContentBackground(.hidden)
++            .rmGroupedForm()
++            .rmScrollDisabled(true)
++            .rmHideScrollBackground()
+             .onScrollGeometryChange(for: CGFloat.self) { geo in
+                 geo.contentSize.height
+             } action: { _, newHeight in
+@@ -334,9 +335,9 @@
+         }
+         .fixedSize(horizontal: false, vertical: true)
+         .frame(width: windowWidth)
+-        .onGeometryChange(for: CGFloat.self) { proxy in
++        .rmMeasureHeight { proxy in
+             ceil(proxy.size.height)
+-        } action: { _, totalHeight in
++        } action: { totalHeight in
+             guard totalHeight >= 300 else { return }
+             onMeasuredContentSize(NSSize(width: windowWidth, height: totalHeight))
+         }
+@@ -507,7 +508,7 @@
+ // MARK: - Step 2 / Standalone: Native macOS Password Sheet
+ 
+ private struct NativePasscodePromptView: View {
+-    @Bindable var agent: LockScreenUnlockAgent
++    @ObservedObject var agent: LockScreenUnlockAgent
+     let standalone: Bool
+     let windowWidth: CGFloat
+     let onMeasuredContentSize: (NSSize) -> Void
+@@ -568,7 +569,7 @@
+                     )
+                     .focused($focusedField, equals: .primary)
+                     .disabled(isVerifying)
+-                    .onChange(of: passcodeDraft) { _, _ in
++                    .onChange(of: passcodeDraft) { _ in
+                         if requiresUnverifiedConfirmation {
+                             passcodeConfirmDraft = ""
+                             errorMessage = nil
+@@ -608,9 +609,9 @@
+                     }
+                 }
+             }
+-            .formStyle(.grouped)
+-            .scrollDisabled(true)
+-            .scrollContentBackground(.hidden)
++            .rmGroupedForm()
++            .rmScrollDisabled(true)
++            .rmHideScrollBackground()
+             .onScrollGeometryChange(for: CGFloat.self) { geo in
+                 geo.contentSize.height
+             } action: { _, newHeight in
+@@ -656,9 +657,9 @@
+         }
+         .fixedSize(horizontal: false, vertical: true)
+         .frame(width: windowWidth)
+-        .onGeometryChange(for: CGFloat.self) { proxy in
++        .rmMeasureHeight { proxy in
+             ceil(proxy.size.height)
+-        } action: { _, totalHeight in
++        } action: { totalHeight in
+             guard totalHeight >= 280 else { return }
+             onMeasuredContentSize(NSSize(width: windowWidth, height: totalHeight))
+         }
+--- a/RecognizeMe/Agent/LockScreenUnlockAgent.swift
++++ b/RecognizeMe/Agent/LockScreenUnlockAgent.swift
+@@ -23,7 +23,7 @@
+ import AppKit
+ import CoreGraphics
+ import Foundation
+-import Observation
++import Combine
+ import os
+ import QuartzCore
+ 
+@@ -112,8 +112,8 @@
+ // MARK: - Resident Agent Orchestrator
+ 
+ @MainActor
+-@Observable
+-final class LockScreenUnlockAgent {
++// Monterey 使用 Combine，僅發布原有 UI 狀態。
++final class LockScreenUnlockAgent: ObservableObject {
+     private static let logger = Logger(subsystem: "ryo.RecognizeMe", category: "UnlockAgent")
+     private static let statusIOQueue = DispatchQueue(label: "ryo.RecognizeMe.agentStatusIO", qos: .utility)
+     private static let cachedAppVersion = RecognizeMeSettingsStore.currentBundleVersionString()
+@@ -122,20 +122,32 @@
+ 
+     // MARK: - Observable State (Shared with First-Launch Onboarding & Status Publisher)
+ 
+-    private(set) var isRunning: Bool = false
+-    private(set) var currentSettings: RecognizeMeSettings
+-    private(set) var phase: AgentUnlockPhase = .stopped
+-    private(set) var isScreenLocked: Bool = false
+-    private(set) var readinessState: AdjudicatorReadinessState = .noEnrolledTemplate
+-    private(set) var enrolledUserCount: Int = 0
+-    private(set) var hasEscrowedSecret: Bool = false
+-    private(set) var adjudicatorCounters: AdjudicatorCounters = AdjudicatorCounters()
+-    private(set) var templateEvolutionStatuses: [TemplateEvolutionStatus] = []
+-    private(set) var activeSpaceID: UInt64? = nil
+-    private(set) var lastSpaceAudit: SpaceLifecycleAuditReport? = nil
+-    private(set) var lastUnlockTotalDurationMs: Double? = nil
+-    private(set) var lastStatusNote: String = "Agent idle"
+-    private(set) var recentEvents: [AgentTelemetryEvent] = []
++    @Published private(set) var isRunning: Bool = false
++    @Published private(set) var currentSettings: RecognizeMeSettings
++    @Published private(set) var phase: AgentUnlockPhase = .stopped {
++        didSet {
++            guard oldValue != phase else { return }
++            // 僅觀測狀態。不得把密碼注入或畫面變化當作認證成功。
++            switch phase {
++            case .observingUnlockGate: LegacyIslandBridge.publish(.preparing)
++            case .authenticating: LegacyIslandBridge.publish(.scanning)
++            case .preflightRejected, .failureShakingAndCarousel: LegacyIslandBridge.publish(.rejected)
++            case .stopped, .standbyUnlocked, .injectingPassword, .unlockedRetracting, .yieldedToPasscode:
++                LegacyIslandBridge.publish(.stopped)
++            }
++        }
++    }
++    @Published private(set) var isScreenLocked: Bool = false
++    @Published private(set) var readinessState: AdjudicatorReadinessState = .noEnrolledTemplate
++    @Published private(set) var enrolledUserCount: Int = 0
++    @Published private(set) var hasEscrowedSecret: Bool = false
++    @Published private(set) var adjudicatorCounters: AdjudicatorCounters = AdjudicatorCounters()
++    @Published private(set) var templateEvolutionStatuses: [TemplateEvolutionStatus] = []
++    @Published private(set) var activeSpaceID: UInt64? = nil
++    @Published private(set) var lastSpaceAudit: SpaceLifecycleAuditReport? = nil
++    @Published private(set) var lastUnlockTotalDurationMs: Double? = nil
++    @Published private(set) var lastStatusNote: String = "Agent idle"
++    @Published private(set) var recentEvents: [AgentTelemetryEvent] = []
+ 
+     var primaryTemplateEvolutionStatus: TemplateEvolutionStatus? {
+         templateEvolutionStatuses.first(where: { $0.faceRole == .primary }) ?? templateEvolutionStatuses.first
+@@ -160,46 +172,47 @@
+ 
+     // MARK: - Owned Subsystems (Four Core Responsibilities)
+ 
+-    @ObservationIgnored var configuration: LockScreenUnlockAgentConfiguration
+-    @ObservationIgnored let pipelineRuntime: RecognitionPipelineRuntime
+-    @ObservationIgnored let permissions: AgentSystemPermissions
+-    @ObservationIgnored let islandController: LockScreenIslandController
+-    @ObservationIgnored let sessionMonitor: LockScreenSessionMonitor
+-    @ObservationIgnored private let cameraFeed: LockScreenCameraFeed
+-    @ObservationIgnored private let passwordInjector: LockScreenPasswordInjector
+-    @ObservationIgnored private let facePresenceDetector: any LockScreenFacePresenceDetecting
+-    @ObservationIgnored private let hidInputReader: any LockScreenHIDInputReading
++    var configuration: LockScreenUnlockAgentConfiguration
++    let pipelineRuntime: RecognitionPipelineRuntime
++    let permissions: AgentSystemPermissions
++    let islandController: LockScreenIslandController
++    let sessionMonitor: LockScreenSessionMonitor
++    private let cameraFeed: LockScreenCameraFeed
++    private let passwordInjector: LockScreenPasswordInjector
++    private let facePresenceDetector: any LockScreenFacePresenceDetecting
++    private let hidInputReader: any LockScreenHIDInputReading
+ 
+     // MARK: - Lock-Session Runtime Bookkeeping
+ 
+-    @ObservationIgnored private var lockCycleID = UUID()
+-    @ObservationIgnored private var lockSessionStartMediaTime: CFTimeInterval?
+-    @ObservationIgnored private var lockUIShownMediaTime: CFTimeInterval?
+-    @ObservationIgnored private var unlockGate: LockScreenUnlockGate
+-    @ObservationIgnored private var intentInputDetector = LockScreenHIDIntentDetector()
+-    @ObservationIgnored private var intentInputMonitorTask: Task<Void, Never>?
+-    @ObservationIgnored private var isObservingUnlockGate: Bool = false
+-    @ObservationIgnored private var observationGeneration: UInt64 = 0
+-    @ObservationIgnored private var isDisplayAsleep: Bool = false
+-    @ObservationIgnored private var lastSleepWakeMediaTime: CFTimeInterval? = nil
+-    @ObservationIgnored private var authSession: AuthenticationSession?
+-    @ObservationIgnored private var activeAttemptTask: Task<Void, Never>?
+-    @ObservationIgnored private var attemptTimeoutTask: Task<Void, Never>?
+-    @ObservationIgnored private var reauthTimeoutTask: Task<Void, Never>?
+-    @ObservationIgnored private var postInjectionWatchdogTask: Task<Void, Never>?
+-    @ObservationIgnored private var failedAttemptsInCurrentLock: Int = 0
+-    @ObservationIgnored private var didInjectInCurrentLock: Bool = false
+-    @ObservationIgnored private var pendingEvolutionMatchInfo: IdentityMatchInfo? = nil
+-    @ObservationIgnored private var perceptionSyncTask: Task<Void, Never>?
+-    @ObservationIgnored private var displayPausedForSleep: Bool = false
+-    @ObservationIgnored private var pausedForScreenSaver: Bool = false
+-    @ObservationIgnored private var isScanningActive: Bool = false
+-    @ObservationIgnored private var workspaceObservers: [NSObjectProtocol] = []
+-    @ObservationIgnored private var isHandlingAttemptOutcome: Bool = false
+-    @ObservationIgnored private var isFrameInFlight: Bool = false
+-    @ObservationIgnored private var previousLockPresented: Bool = false
+-    @ObservationIgnored private var isRefreshingReadiness: Bool = false
+-    @ObservationIgnored private var lastPublishedSnapshot: RecognizeMeAgentStatusSnapshot? = nil
++    private var lockCycleID = UUID()
++    private var lockSessionStartMediaTime: CFTimeInterval?
++    private var lockUIShownMediaTime: CFTimeInterval?
++    private var unlockGate: LockScreenUnlockGate
++    private var intentInputDetector = LockScreenHIDIntentDetector()
++    private var intentInputMonitorTask: Task<Void, Never>?
++    private var isObservingUnlockGate: Bool = false
++    private var observationGeneration: UInt64 = 0
++    private var isDisplayAsleep: Bool = false
++    private var lastSleepWakeMediaTime: CFTimeInterval? = nil
++    private var authSession: AuthenticationSession?
++    private var activeAttemptTask: Task<Void, Never>?
++    private var attemptTimeoutTask: Task<Void, Never>?
++    private var reauthTimeoutTask: Task<Void, Never>?
++    private var postInjectionWatchdogTask: Task<Void, Never>?
++    private var failedAttemptsInCurrentLock: Int = 0
++    private var didInjectInCurrentLock: Bool = false
++    private var pendingEvolutionMatchInfo: IdentityMatchInfo? = nil
++    private var perceptionSyncTask: Task<Void, Never>?
++    private var displayPausedForSleep: Bool = false
++    private var pausedForScreenSaver: Bool = false
++    private var isScanningActive: Bool = false
++    private var workspaceObservers: [NSObjectProtocol] = []
++    private var isHandlingAttemptOutcome: Bool = false
++    private var isFrameInFlight: Bool = false
++    private var previousLockPresented: Bool = false
++    private var isRefreshingReadiness: Bool = false
++    private var permissionObservation: AnyCancellable?
++    private var lastPublishedSnapshot: RecognizeMeAgentStatusSnapshot? = nil
+ 
+     init(
+         configuration: LockScreenUnlockAgentConfiguration = LockScreenUnlockAgentConfiguration(),
+@@ -242,6 +255,10 @@
+         )
+         self.islandController = LockScreenIslandController(configuration: islandConfig)
+         self.sessionMonitor = LockScreenSessionMonitor()
++        // 將巢狀權限狀態轉發給舊版 Combine UI，避免權限畫面不更新。
++        self.permissionObservation = self.permissions.objectWillChange.sink { [weak self] _ in
++            self?.objectWillChange.send()
++        }
+         self.sessionMonitor.onChange = { [weak self] snapshot in
+             self?.handleLockSessionSnapshotChanged(snapshot)
+         }
+--- a/RecognizeMe/Capture/CaptureCoordinator.swift
++++ b/RecognizeMe/Capture/CaptureCoordinator.swift
+@@ -18,59 +18,69 @@
+ import AppKit
+ import AVFoundation
+ import Foundation
+-import Observation
++import Combine
+ import SwiftUI
+ 
+-@Observable
+ @MainActor
+-final class CaptureCoordinator {
++// Monterey 使用 Combine，僅發布原有 UI 狀態。
++final class CaptureCoordinator: ObservableObject {
+ 
+     // MARK: - Observable UI State
+ 
+-    var step: EnrollmentFlowStep
+-    var phase: CapturePhase = .initializing
+-    var ringStage: RingStage = .initial
+-    var fillState: RingFillState = .empty
+-    var activeFeedback: CaptureFeedback? = nil
+-    var currentInstruction: CaptureInstruction? = nil
+-    var showCheckmark: Bool = false
+-
+-    var isNotchExpanded: Bool = false
+-    var isNotchContentVisible: Bool = false
+-    var previewLayer: AVCaptureVideoPreviewLayer? = nil
+-    var hasLiveCameraFrame: Bool = false
+-    var notchMetrics: NotchPanelMetrics = .resolve(for: nil)
++    @Published var step: EnrollmentFlowStep {
++        didSet {
++            guard !showsSimulatedCameraBackdrop, oldValue != step else { return }
++            switch step {
++            case .capturing: LegacyIslandBridge.publish(.enrolling)
++            case .cardinalTimeout: LegacyIslandBridge.publish(.timeout)
++            case .failed: LegacyIslandBridge.publish(.error)
++            default: LegacyIslandBridge.publish(.stopped)
++            }
++        }
++    }
++    @Published var phase: CapturePhase = .initializing
++    @Published var ringStage: RingStage = .initial
++    @Published var fillState: RingFillState = .empty
++    @Published var activeFeedback: CaptureFeedback? = nil
++    @Published var currentInstruction: CaptureInstruction? = nil
++    @Published var showCheckmark: Bool = false
++
++    @Published var isNotchExpanded: Bool = false
++    @Published var isNotchContentVisible: Bool = false
++    @Published var previewLayer: AVCaptureVideoPreviewLayer? = nil
++    @Published var hasLiveCameraFrame: Bool = false
++    @Published var notchMetrics: NotchPanelMetrics = .resolve(for: nil)
+ 
+     /// Per-bucket progress exposed for UI & diagnostics.
+-    var bucketCounts: [FacePoseDirection: Int] = [:]
+-    var totalCapturedSamples: Int = 0
+-    var currentTargetBucket: FacePoseDirection? = nil
++    @Published var bucketCounts: [FacePoseDirection: Int] = [:]
++    @Published var totalCapturedSamples: Int = 0
++    @Published var currentTargetBucket: FacePoseDirection? = nil
+ 
+     /// True only when running an explicit `RECOGNIZEME_DEMO_SCENARIO` without a live camera feed.
+-    var showsSimulatedCameraBackdrop: Bool = false
++    @Published var showsSimulatedCameraBackdrop: Bool = false
+     /// Controls demo backdrop face silhouette visibility during `ring_verification` demo.
+-    var simulatedFacePresent: Bool = true
+-
+-    var language: AppLocaleOverride? = nil
++    @Published var simulatedFacePresent: Bool = true
++
++    @Published var language: AppLocaleOverride? = nil
+     /// Target face slot for the current/upcoming enrollment session (Primary or Alternate, new or in-place replace).
+-    var enrollmentTarget: FaceEnrollmentTarget = .newPrimary
++    @Published var enrollmentTarget: FaceEnrollmentTarget = .newPrimary
+     /// Template UUID registered by the most recent completed enrollment (used by "Set Up Again" to replace in-place).
+-    private(set) var lastEnrolledUserID: UUID? = nil
++    @Published private(set) var lastEnrolledUserID: UUID? = nil
+ 
+     // MARK: - Private Services & Tasks
+ 
+-    @ObservationIgnored let pipelineRuntime: RecognitionPipelineRuntime
+-    @ObservationIgnored private let notchController = NotchPanelController()
+-    @ObservationIgnored private let soundPlayer = SoundEffectPlayer()
+-    @ObservationIgnored private var captureEngine: FaceCaptureEngine?
+-    @ObservationIgnored private var lazyRuntimeConsumer: LazyRuntimeEnrollmentConsumer?
+-    @ObservationIgnored private var sampleConsumer: (any FaceEnrollmentSampleConsumer)?
+-    @ObservationIgnored private(set) weak var hostAppWindow: NSWindow?
+-
+-    @ObservationIgnored private var activeRunID = UUID()
+-    @ObservationIgnored private var lifecycleTask: Task<Void, Never>?
+-    @ObservationIgnored private var keyDownMonitor: Any?
+-    @ObservationIgnored private var savingStartedAt: CFAbsoluteTime?
++    let pipelineRuntime: RecognitionPipelineRuntime
++    private let notchController = NotchPanelController()
++    private let soundPlayer = SoundEffectPlayer()
++    private var captureEngine: FaceCaptureEngine?
++    private var lazyRuntimeConsumer: LazyRuntimeEnrollmentConsumer?
++    private var sampleConsumer: (any FaceEnrollmentSampleConsumer)?
++    private(set) weak var hostAppWindow: NSWindow?
++
++    private var activeRunID = UUID()
++    private var lifecycleTask: Task<Void, Never>?
++    private var keyDownMonitor: Any?
++    private var savingStartedAt: CFAbsoluteTime?
+ 
+     // MARK: - Init
+ 
+--- a/RecognizeMe/Capture/Engine/FaceCaptureTypes.swift
++++ b/RecognizeMe/Capture/Engine/FaceCaptureTypes.swift
+@@ -112,7 +112,8 @@
+     }
+ 
+     static func isVirtualCamera(_ device: AVCaptureDevice) -> Bool {
+-        if device.transportType == virtualTransportType || device.deviceType == .continuityCamera {
++        if #available(macOS 14.0, *), device.deviceType == .continuityCamera { return true }
++        if device.transportType == virtualTransportType {
+             return true
+         }
+         if let plugInBundleID = cmioPlugInBundleID(for: device.uniqueID) {
+@@ -144,8 +145,12 @@
+            isUsableAppleCamera(builtIn) {
+             return builtIn
+         }
++        // 舊 SDK 的外接攝影機列舉名稱不同；仍使用原本 Apple 信任判定。
++        let deviceTypes: [AVCaptureDevice.DeviceType]
++        if #available(macOS 14.0, *) { deviceTypes = [.builtInWideAngleCamera, .external] }
++        else { deviceTypes = [.builtInWideAngleCamera, .externalUnknown] }
+         let discovery = AVCaptureDevice.DiscoverySession(
+-            deviceTypes: [.builtInWideAngleCamera, .external],
++            deviceTypes: deviceTypes,
+             mediaType: .video,
+             position: .unspecified
+         )
+--- a/RecognizeMe/ContentView.swift
++++ b/RecognizeMe/ContentView.swift
+@@ -15,7 +15,7 @@
+ import SwiftUI
+ 
+ struct ContentView: View {
+-    @Bindable var coordinator: CaptureCoordinator
++    @ObservedObject var coordinator: CaptureCoordinator
+     #if DEBUG
+     @State private var didApplyDemoScenario = false
+     #endif
+--- a/RecognizeMe/LockScreen/LockScreenIslandController.swift
++++ b/RecognizeMe/LockScreen/LockScreenIslandController.swift
+@@ -75,6 +75,7 @@
+ }
+ 
+ /// Helper target bridging `CADisplayLink` `@objc` selector callbacks into `@MainActor LockScreenIslandController`.
++@available(macOS 14.0, *)
+ @MainActor
+ private final class DisplayLinkProxy: NSObject {
+     weak var owner: LockScreenIslandController?
+@@ -111,8 +112,9 @@
+     private var allowUnlockSoundOnCurrentDismiss: Bool = true
+ 
+     // Frame-synchronized display-link driver (automatically stops when settled -> 0% CPU, zero micro-motion).
+-    private var displayLink: CADisplayLink?
+-    private var displayLinkProxy: DisplayLinkProxy?
++    // 用 AnyObject 儲存新版類型，避免 Monterey 載入不可用型別。
++    private var displayLink: AnyObject?
++    private var displayLinkProxy: AnyObject?
+     private var fallbackFrameTimer: Timer?
+     private var lastShadowGeometryWidth: CGFloat = -1
+     private var lastShadowGeometryHeight: CGFloat = -1
+@@ -779,7 +781,7 @@
+     private func startFrameClockIfNeeded() {
+         guard displayLink == nil && fallbackFrameTimer == nil else { return }
+ 
+-        if let screen = LockScreenIslandMetrics.preferredTargetScreen() {
++        if #available(macOS 14.0, *), let screen = LockScreenIslandMetrics.preferredTargetScreen() {
+             let proxy = DisplayLinkProxy()
+             proxy.owner = self
+             let link = screen.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.handleDisplayLinkTick(_:)))
+@@ -799,7 +801,7 @@
+     }
+ 
+     private func stopFrameClock() {
+-        displayLink?.invalidate()
++        if #available(macOS 14.0, *) { (displayLink as? CADisplayLink)?.invalidate() }
+         displayLink = nil
+         displayLinkProxy = nil
+         fallbackFrameTimer?.invalidate()
+--- a/RecognizeMe/LockScreen/LockScreenIslandViews.swift
++++ b/RecognizeMe/LockScreen/LockScreenIslandViews.swift
+@@ -23,6 +23,7 @@
+ 
+ import CoreGraphics
+ import SwiftUI
++import Combine
+ 
+ // MARK: - Presentation State & Container Morphology
+ 
+@@ -85,57 +86,57 @@
+ 
+ /// Observable presentation model driving both primary & companion panels in frame-exact lockstep.
+ @MainActor
+-@Observable
+-final class LockScreenIslandViewModel {
+-    var state: LockScreenIslandState = .hidden
+-    var metrics: LockScreenIslandMetrics = .referenceNotchedMacBook
++// Monterey 使用 Combine，僅發布原有 UI 狀態。
++final class LockScreenIslandViewModel: ObservableObject {
++    @Published var state: LockScreenIslandState = .hidden
++    @Published var metrics: LockScreenIslandMetrics = .referenceNotchedMacBook
+ 
+     /// Current target container state (`collapsed`, `lockPill`, or `expanded`).
+-    var containerMorphState: LockScreenContainerMorphState = .collapsed
++    @Published var containerMorphState: LockScreenContainerMorphState = .collapsed
+ 
+     // MARK: - Frame-Exact Live Geometry & Two-Level Opacity (Driven by `LockScreenAnimationEngine`)
+ 
+     /// Live rendered silhouette dimensions (single-driven by `LockScreenAnimationEngine`; zero SwiftUI double-animation).
+-    var liveBodyWidth: CGFloat = 179.0
+-    var liveBodyHeight: CGFloat = 32.0
+-    var liveTopShoulderRadius: CGFloat = 5.0
+-    var liveBottomCornerRadius: CGFloat = 10.0
++    @Published var liveBodyWidth: CGFloat = 179.0
++    @Published var liveBodyHeight: CGFloat = 32.0
++    @Published var liveTopShoulderRadius: CGFloat = 5.0
++    @Published var liveBottomCornerRadius: CGFloat = 10.0
+ 
+     /// Instantaneous LockPanel visibility flag (+60/+25 ms lock, +199 ms unlock).
+-    var lockPanelVisible: Bool = false
++    @Published var lockPanelVisible: Bool = false
+ 
+     /// Lock + biometric glyph layer mount state (mounts on lock geometry start; removed without fading at settle + 266 ms).
+-    var glyphLayerMounted: Bool = false
++    @Published var glyphLayerMounted: Bool = false
+     /// Direct parent opacity (~600 ms fade-in on lock; stays 1.0 on unlock).
+-    var glyphDirectParentOpacity: Double = 0.0
++    @Published var glyphDirectParentOpacity: Double = 0.0
+     /// 2nd ancestor opacity (~500 ms fade-in on lock; fades out starting +25 ms after unlock geometry onset).
+-    var glyphSecondAncestorOpacity: Double = 0.0
++    @Published var glyphSecondAncestorOpacity: Double = 0.0
+ 
+     /// Original expanded content visibility (stays mounted during `lock_expanded` shrink; dismissed strictly after settle).
+-    var expandedContentMounted: Bool = false
++    @Published var expandedContentMounted: Bool = false
+     /// Selects `metrics.expandedPanelWindowFrame` when rendering expanded (`345x175`) transitions.
+-    var useExpandedPanelFrame: Bool = false
++    @Published var useExpandedPanelFrame: Bool = false
+     /// `true` once macOS has unlocked and the island is opening its padlock & retracting into the Notch.
+-    var isUnlocking: Bool = false
++    @Published var isUnlocking: Bool = false
+ 
+     /// Incremented each time a right-wing biometric failure shake should fire.
+-    var shakeNonce: UInt64 = 0
++    @Published var shakeNonce: UInt64 = 0
+     /// Selected glyph style (`0...9`; defaults to `style = 0` -> `speed0` + 4-stop color band).
+-    var glyphStyle: LAUIGlyphStyle = .recognizeMeDefault
++    @Published var glyphStyle: LAUIGlyphStyle = .recognizeMeDefault
+     /// Optional Reduce Motion / Reduce Transparency override (`nil` reads system accessibility setting).
+-    var reduceBlurOverride: Bool? = nil
++    @Published var reduceBlurOverride: Bool? = nil
+     /// Optional subtle diagnostic tag (e.g., `"SPACE=400"`, `nil` in production).
+-    var diagnosticBadgeText: String? = nil
++    @Published var diagnosticBadgeText: String? = nil
+     /// Non-nil overrides live timers for deterministic 60 fps offscreen verification rendering.
+-    var deterministicTime: TimeInterval? = nil
++    @Published var deterministicTime: TimeInterval? = nil
+     /// Optional stateful `LAUIDualRingAnimator` supplied by the verification harness for continuous captures.
+-    var deterministicAnimator: LAUIDualRingAnimator? = nil
++    @Published var deterministicAnimator: LAUIDualRingAnimator? = nil
+     /// Optional full `LockScreenAnimationFrame` override for exact deterministic frame rendering.
+-    var deterministicFrame: LockScreenAnimationFrame? = nil
++    @Published var deterministicFrame: LockScreenAnimationFrame? = nil
+     /// Optional compact trajectory override for deterministic offscreen renders.
+-    var deterministicTrajectory: DeterministicAlcoveTrajectoryFrame? = nil
++    @Published var deterministicTrajectory: DeterministicAlcoveTrajectoryFrame? = nil
+     /// Callback forwarding newly constructed shake animations for unit inspection.
+-    var onShakeApplied: ((BuiltLAUIShakeAnimation) -> Void)? = nil
++    @Published var onShakeApplied: ((BuiltLAUIShakeAnimation) -> Void)? = nil
+ 
+     // MARK: - Derived Properties
+ 
+@@ -330,7 +331,7 @@
+ // MARK: - Primary Panel View (Backdrop Silhouette @ `CGShieldingWindowLevel()`)
+ 
+ struct LockScreenIslandBackdropView: View {
+-    @Bindable var model: LockScreenIslandViewModel
++    @ObservedObject var model: LockScreenIslandViewModel
+ 
+     var body: some View {
+         let m = model.metrics
+@@ -372,7 +373,7 @@
+ // MARK: - Companion Panel View (Foreground Glyphs @ `CGShieldingWindowLevel() + 1`)
+ 
+ struct LockScreenIslandForegroundView: View {
+-    @Bindable var model: LockScreenIslandViewModel
++    @ObservedObject var model: LockScreenIslandViewModel
+ 
+     var body: some View {
+         let m = model.metrics
+@@ -489,14 +490,14 @@
+             .symbolRenderingMode(.monochrome)
+             .foregroundStyle(Color.white)
+             .frame(minWidth: glyphBounds.width, minHeight: glyphBounds.height, alignment: .center)
+-            .contentTransition(animated ? .symbolEffect(.replace.upUp.byLayer) : .identity)
++            .rmLockTransition(animated)
+     }
+ }
+ 
+ // MARK: - Combined View (For Deterministic Offscreen Verification & Previews)
+ 
+ struct LockScreenIslandCompositeView: View {
+-    @Bindable var model: LockScreenIslandViewModel
++    @ObservedObject var model: LockScreenIslandViewModel
+ 
+     var body: some View {
+         let panelSize = model.activePanelFrame.size
+--- a/RecognizeMe/Notch/CaptureRingAndCheckmarkView.swift
++++ b/RecognizeMe/Notch/CaptureRingAndCheckmarkView.swift
+@@ -619,7 +619,7 @@
+                 applyVisibility(true, animated: !immediateForSnapshot)
+             }
+         }
+-        .onChange(of: shouldShow) { _, newValue in
++        .onChange(of: shouldShow) { newValue in
+             if newValue {
+                 isMounted = true
+                 if immediateForSnapshot {
+--- a/RecognizeMe/Pipeline/Models/FacePrintTypes.swift
++++ b/RecognizeMe/Pipeline/Models/FacePrintTypes.swift
+@@ -152,6 +152,16 @@
+         rowStride: Int,
+         colStride: Int
+     ) {
++        // Monterey 使用穩定的 NSNumber 索引 API；避免舊系統呼叫新版 tensor buffer API。
++        guard #available(macOS 13.0, *) else {
++            for y in 0..<sideLength {
++                for x in 0..<sideLength {
++                    let indices: [NSNumber] = [0, 0, NSNumber(value: y), NSNumber(value: x)]
++                    array[indices] = NSNumber(value: pixels[y * sideLength + x])
++                }
++            }
++            return
++        }
+         let isContiguous = (colStride == 1 && rowStride == sideLength)
+         let pixelCount = sideLength * sideLength
+ 
+@@ -218,6 +228,8 @@
+     }
+ 
+     static func readFloatArray(_ array: MLMultiArray) -> [Float] {
++        // 保留 logical indexing；低於 macOS 13 的模型輸入輸出須使用 Float32。
++        guard #available(macOS 13.0, *) else { return (0..<array.count).map { array[$0].floatValue } }
+         let count = array.count
+         var result = [Float](repeating: 0, count: count)
+         guard count > 0 else { return result }
+--- a/RecognizeMe/Pipeline/RecognitionPipelineRuntime.swift
++++ b/RecognizeMe/Pipeline/RecognitionPipelineRuntime.swift
+@@ -32,7 +32,7 @@
+     init(
+         adjudicator: UnlockAdjudicator = UnlockAdjudicator(),
+         bundle: Bundle = .main,
+-        computeUnits: MLComputeUnits = .all,
++        computeUnits: MLComputeUnits = RMPlatform.defaultComputeUnits,
+         antiSpoofAuditLogURL: URL = RecognizeMeSharedPaths.antiSpoofAuditLogFileURL
+     ) {
+         self.adjudicator = adjudicator
+--- a/RecognizeMe/RecognizeMeApp.swift
++++ b/RecognizeMe/RecognizeMeApp.swift
+@@ -241,11 +241,12 @@
+             }
+         )
+         self.sparkleUpdater = updater
+-        updater.start(performInitialBackgroundCheck: !options.checkForUpdatesOnLaunch)
++        // 移植研究版本暫停自動更新，避免安裝不相容的官方 ARM 套件。
++        // 正式發布前另行配置受信任的分支更新來源。
+ 
+         let launchedAsLoginItem = Self.wasLaunchedAsLoginItem()
+         if options.checkForUpdatesOnLaunch {
+-            updater.checkForUpdatesFromUser()
++            // 研究版本停用官方更新檢查。
+         } else if let reenrollUID = options.reenrollUserIDOnLaunch {
+             let role = options.reenrollRoleOnLaunch ?? .primary
+             openTargetedEnrollmentWindow(target: .replace(userID: reenrollUID, role: role))
+@@ -423,7 +424,8 @@
+             Task { await agent.refreshReadinessState(forcePublish: true) }
+ 
+         case .checkForUpdates:
+-            sparkleUpdater?.checkForUpdatesFromUser()
++            // 研究版本停用官方更新檢查。
++            break
+ 
+         case .prepareUninstall:
+             setupWindow?.close()
+--- a/RecognizeMeSettings/PrefPaneViewModel.swift
++++ b/RecognizeMeSettings/PrefPaneViewModel.swift
+@@ -13,7 +13,7 @@
+ 
+ import AppKit
+ import Foundation
+-import Observation
++import Combine
+ 
+ enum PrefPaneConfirmation: Equatable {
+     case deleteFace(EnrolledFaceSlotSnapshot)
+@@ -23,31 +23,31 @@
+ }
+ 
+ @MainActor
+-@Observable
+-final class PrefPaneViewModel {
++// Monterey 使用 Combine，僅發布原有 UI 狀態。
++final class PrefPaneViewModel: ObservableObject {
+     // MARK: - Persisted Settings (Panel Writes -> Agent Reads)
+ 
+-    var settings: RecognizeMeSettings = RecognizeMeSettingsStore.loadSettings()
++    @Published var settings: RecognizeMeSettings = RecognizeMeSettingsStore.loadSettings()
+ 
+     // MARK: - Live Agent & Vault Status
+ 
+-    private(set) var status: RecognizeMeAgentStatusSnapshot? = RecognizeMeSettingsStore.loadStatusSnapshot()
+-    private(set) var offlineVault: VaultOfflineSummary = RecognizeMeSettingsStore.probeOfflineVaultSummary()
+-    private(set) var isAgentProcessAlive: Bool = RecognizeMeSettingsStore.isMainAppRunning()
+-    private(set) var antiSpoofModelManifest: AntiSpoofModelManifest? = AntiSpoofModelManifest.loadFromBundleOrInstalledApp(
++    @Published private(set) var status: RecognizeMeAgentStatusSnapshot? = RecognizeMeSettingsStore.loadStatusSnapshot()
++    @Published private(set) var offlineVault: VaultOfflineSummary = RecognizeMeSettingsStore.probeOfflineVaultSummary()
++    @Published private(set) var isAgentProcessAlive: Bool = RecognizeMeSettingsStore.isMainAppRunning()
++    @Published private(set) var antiSpoofModelManifest: AntiSpoofModelManifest? = AntiSpoofModelManifest.loadFromBundleOrInstalledApp(
+         primaryBundle: Bundle(for: RecognizeMePrefPane.self)
+     )
+-    var statusBannerMessage: String? = nil
+-    private(set) var isPerformingUninstall: Bool = false
+-    var pendingConfirmation: PrefPaneConfirmation? = nil
+-
+-    @ObservationIgnored nonisolated(unsafe) private var statusObserver: NSObjectProtocol?
+-    @ObservationIgnored nonisolated(unsafe) private var pollTimer: Timer?
+-    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+-    @ObservationIgnored private var followUpTasks: [Task<Void, Never>] = []
+-    @ObservationIgnored private var isActive: Bool = false
+-    @ObservationIgnored private var isRefreshing: Bool = false
+-    @ObservationIgnored private var needsFollowUpRefresh: Bool = false
++    @Published var statusBannerMessage: String? = nil
++    @Published private(set) var isPerformingUninstall: Bool = false
++    @Published var pendingConfirmation: PrefPaneConfirmation? = nil
++
++    nonisolated(unsafe) private var statusObserver: NSObjectProtocol?
++    nonisolated(unsafe) private var pollTimer: Timer?
++    private var refreshTask: Task<Void, Never>?
++    private var followUpTasks: [Task<Void, Never>] = []
++    private var isActive: Bool = false
++    private var isRefreshing: Bool = false
++    private var needsFollowUpRefresh: Bool = false
+ 
+     deinit {
+         if let obs = statusObserver {
+--- a/RecognizeMeSettings/RecognizeMePrefPaneView.swift
++++ b/RecognizeMeSettings/RecognizeMePrefPaneView.swift
+@@ -17,18 +17,18 @@
+ //
+ 
+ import AppKit
+-import Observation
++import Combine
+ import SwiftUI
+ 
+ @MainActor
+-@Observable
+-final class PrefPaneLayoutState {
+-    var isInnerScrollDisabled: Bool = true
++// Monterey 使用 Combine，僅發布原有 UI 狀態。
++final class PrefPaneLayoutState: ObservableObject {
++    @Published var isInnerScrollDisabled: Bool = true
+ }
+ 
+ struct RecognizeMePrefPaneView: View {
+-    @Bindable var model: PrefPaneViewModel
+-    @Bindable var layoutState: PrefPaneLayoutState
++    @ObservedObject var model: PrefPaneViewModel
++    @ObservedObject var layoutState: PrefPaneLayoutState
+     let onMeasuredHeightChange: (CGFloat) -> Void
+ 
+     private var isUninstallConfirmPresented: Binding<Bool> {
+@@ -465,9 +465,9 @@
+                 .frame(maxWidth: .infinity)
+             }
+         }
+-        .formStyle(.grouped)
+-        .scrollContentBackground(.hidden)
+-        .scrollDisabled(layoutState.isInnerScrollDisabled)
++        .rmGroupedForm()
++        .rmHideScrollBackground()
++        .rmScrollDisabled(layoutState.isInnerScrollDisabled)
+         .onScrollGeometryChange(for: CGFloat.self) { geo in
+             geo.contentSize.height
+         } action: { _, newHeight in
+--- /dev/null
++++ b/RecognizeMe/Agent/LegacyIslandBridge.swift
+@@ -0,0 +1,19 @@
++import Foundation
++
++// 可直接加入上游 RecognizeMe 的 app target；僅傳送非敏感狀態。
++// 不依賴 LegacyIsland 套件，也不變更原有防欺騙、Keychain 或解鎖判斷。
++public enum LegacyIslandBridge {
++    public enum Phase: String { case preparing, enrolling, scanning, candidate, rejected, timeout, stopped, error }
++    public static func publish(_ phase: Phase, progress: Double? = nil) {
++        guard progress.map({ $0.isFinite && (0...1).contains($0) }) ?? true else { return }
++        var payload: [String: Any] = ["version": 1, "phase": phase.rawValue]
++        if let progress = progress { payload["progress"] = progress }
++        guard let data = try? JSONSerialization.data(withJSONObject: payload),
++              let json = String(data: data, encoding: .utf8) else { return }
++        #if os(macOS)
++        DistributedNotificationCenter.default().postNotificationName(
++            Notification.Name("local.legacyisland.face.v1"), object: nil,
++            userInfo: ["json": json], deliverImmediately: true)
++        #endif
++    }
++}
+--- /dev/null
++++ b/RecognizeMe/Pipeline/RMPlatform.swift
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: GPL-3.0-only
++import CoreML
++
++// Intel 不依賴 ANE；仍使用原版模型，不改變任何比對或活體門檻。
++nonisolated enum RMPlatform {
++    static var defaultComputeUnits: MLComputeUnits {
++        #if arch(x86_64)
++        return .cpuOnly
++        #else
++        return .all
++        #endif
++    }
++}
+--- /dev/null
++++ b/RecognizeMeShared/RMLegacyViews.swift
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: GPL-3.0-only
++import SwiftUI
++
++// 使用原生舊版 Form 及 PreferenceKey；保留內容，允許舊系統捲動。
++private struct RMHeightKey: PreferenceKey {
++    static let defaultValue: CGFloat = 0
++    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
++}
++extension View {
++    @ViewBuilder func rmGroupedForm() -> some View {
++        if #available(macOS 13.0, *) { self.formStyle(.grouped) } else { self }
++    }
++    @ViewBuilder func rmScrollDisabled(_ disabled: Bool) -> some View {
++        if #available(macOS 13.0, *) { self.scrollDisabled(disabled) } else { self }
++    }
++    @ViewBuilder func rmHideScrollBackground() -> some View {
++        if #available(macOS 13.0, *) { self.scrollContentBackground(.hidden) } else { self }
++    }
++    func rmMeasureHeight(_ transform: @escaping (GeometryProxy) -> CGFloat, action: @escaping (CGFloat) -> Void) -> some View {
++        background(GeometryReader { proxy in Color.clear.preference(key: RMHeightKey.self, value: transform(proxy)) })
++            .onPreferenceChange(RMHeightKey.self, perform: action)
++    }
++    @ViewBuilder func rmLockTransition(_ animated: Bool) -> some View {
++        if #available(macOS 15.0, *) {
++            self.contentTransition(animated ? .symbolEffect(.replace.upUp.byLayer) : .identity)
++        } else { self }
++    }
++}

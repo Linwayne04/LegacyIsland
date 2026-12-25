@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <!-- 無 Dock 圖示的選單列工具；不申請攝影機或輔助使用權限。 -->
+    <key>CFBundleIdentifier</key><string>local.legacyisland.app</string>
+    <key>CFBundleExecutable</key><string>LegacyIsland</string>
+    <key>CFBundleName</key><string>LegacyIsland</string>
+    <key>CFBundleDisplayName</key><string>LegacyIsland</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.8.0</string>
+    <key>CFBundleVersion</key><string>10</string>
+    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>LSUIElement</key><true/>
+    <key>NSHighResolutionCapable</key><true/>
+</dict></plist>

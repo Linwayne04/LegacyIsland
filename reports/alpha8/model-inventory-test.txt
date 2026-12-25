@@ -1,0 +1,6 @@
+test_all_states (__main__.IntegrityTests.test_all_states) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.001s
+
+OK

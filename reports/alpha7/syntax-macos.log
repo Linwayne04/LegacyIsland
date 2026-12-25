@@ -1,0 +1,4 @@
+PASS parse Sources/rmresearch/main.swift
+PASS parse Sources/LegacyIsland/main.swift
+PASS parse Upstream/RecognizeMe/RecognizeMe/Pipeline/Models/ArcFaceCoreMLProvider.swift
+PASS parse Upstream/RecognizeMe/RecognizeMe/Pipeline/AntiSpoofing/AntiSpoofCoreMLProvider.swift

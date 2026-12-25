@@ -1,0 +1,11 @@
+test_enrollment_bounds (test_engine.MatchTests.test_enrollment_bounds) ... ok
+test_identical_and_missing_frame (test_engine.MatchTests.test_identical_and_missing_frame) ... ok
+test_invalid_vectors (test_engine.MatchTests.test_invalid_vectors) ... ok
+test_match_requires_samples_and_streak (test_engine.MatchTests.test_match_requires_samples_and_streak) ... ok
+test_mismatch_resets (test_engine.MatchTests.test_mismatch_resets) ... ok
+test_normalization (test_engine.MatchTests.test_normalization) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.001s
+
+OK

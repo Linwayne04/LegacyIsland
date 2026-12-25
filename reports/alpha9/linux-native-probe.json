@@ -1,0 +1,9 @@
+{
+  "host": "Linux",
+  "architecture": "x86_64",
+  "authentication_approved": false,
+  "native_prediction_executed": false,
+  "sdk_build_attempted": false,
+  "steps": [],
+  "blocker": "macOS / Apple SDK required"
+}

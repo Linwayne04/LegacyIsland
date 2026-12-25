@@ -1,0 +1,9 @@
+test_deterministic_and_target (__main__.ProjectTests.test_deterministic_and_target) ... ok
+test_membership_and_format (__main__.ProjectTests.test_membership_and_format) ... ok
+test_reject_unfiltered_models (__main__.ProjectTests.test_reject_unfiltered_models) ... ok
+test_source_not_modified (__main__.ProjectTests.test_source_not_modified) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 4.985s
+
+OK

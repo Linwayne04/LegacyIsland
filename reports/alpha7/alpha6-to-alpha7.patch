@@ -1,0 +1,546 @@
+--- a/Package.swift
++++ b/Package.swift
+@@ -7,12 +7,14 @@
+     products: [
+         .library(name: "IslandCore", targets: ["IslandCore"]),
+         .executable(name: "LegacyIsland", targets: ["LegacyIsland"]),
+-        .executable(name: "islandctl", targets: ["islandctl"])
++        .executable(name: "islandctl", targets: ["islandctl"]),
++        .executable(name: "rmresearch", targets: ["rmresearch"])
+     ],
+     targets: [
+         .target(name: "IslandCore"),
+         .executableTarget(name: "LegacyIsland", dependencies: ["IslandCore"]),
+         .executableTarget(name: "islandctl", dependencies: ["IslandCore"]),
++        .executableTarget(name: "rmresearch", dependencies: ["IslandCore"]),
+         .testTarget(name: "IslandCoreTests", dependencies: ["IslandCore"])
+     ]
+ )
+--- a/Packaging/Info.plist
++++ b/Packaging/Info.plist
+@@ -7,8 +7,8 @@
+     <key>CFBundleName</key><string>LegacyIsland</string>
+     <key>CFBundleDisplayName</key><string>LegacyIsland</string>
+     <key>CFBundlePackageType</key><string>APPL</string>
+-    <key>CFBundleShortVersionString</key><string>0.2.0</string>
+-    <key>CFBundleVersion</key><string>4</string>
++    <key>CFBundleShortVersionString</key><string>0.5.0</string>
++    <key>CFBundleVersion</key><string>7</string>
+     <key>LSMinimumSystemVersion</key><string>12.0</string>
+     <key>LSUIElement</key><true/>
+     <key>NSHighResolutionCapable</key><true/>
+--- a/README.md
++++ b/README.md
+@@ -1,3 +1,7 @@
++# Alpha 7（0.5.0）
++
++新增獨立的 macOS 雙模型研究驗收工具、固定 v2 模型雜湊及獨立靈動島研究事件。詳見 [Alpha 7 開發與驗收文件](docs/alpha7-research.md)。
++
+ # LegacyIsland 0.4.0 Alpha 6 · RecognizeMe Model Port
+ 
+ 本版延續 Alpha 5 的原生移植與靈動島橋接，新增真實 AdaFace 權重的 CPU 推論、原版 MIL 參考執行器及 Monterey 模型轉換工具。沒有產出已驗證可安裝的 macOS app 或認證模型。未附大型模型權重。詳見 [模型移植與重現](ModelPort/README.md)、[Alpha 5 上游修改](docs/alpha5-port.md) 與 `reports/alpha6-*`。舊功能與建置說明見 [Alpha 5 README](docs/README-alpha5.md)。
+--- a/Sources/IslandCore/Activity.swift
++++ b/Sources/IslandCore/Activity.swift
+@@ -2,10 +2,11 @@
+ 
+ // 活動種類固定；外部程序只能提交顯示資訊，不能取得認證權限。
+ public enum ActivityKind: String, Codable, CaseIterable {
+-    case face, agent, music, battery, system
++    case face, research, agent, music, battery, system
+     public var priority: Int {
+         switch self {
+         case .face: return 50
++        case .research: return 45
+         case .system: return 40
+         case .battery: return 30
+         case .agent: return 20
+--- a/Sources/IslandCore/Research.swift
++++ b/Sources/IslandCore/Research.swift
+@@ -0,0 +1,113 @@
++import Foundation
++
++// 研究事件採獨立通道，避免覆蓋正式辨識活動；固定字串不含分數、特徵或認證權限。
++public struct ResearchEvent: Codable, Equatable {
++    public enum Phase: String, Codable { case preparing, running, completed, failed, stopped }
++    public let version: Int
++    public let phase: Phase
++    public let progress: Double?
++    public init(_ phase: Phase, progress: Double? = nil) { version = 1; self.phase = phase; self.progress = progress }
++    public static let notification = Notification.Name("local.legacyisland.research.v1")
++    public static let activityID = "research:external"
++    public var isValid: Bool {
++        version == 1 && (progress.map { $0.isFinite && (0...1).contains($0) } ?? true)
++    }
++    public var activity: Activity? {
++        guard isValid, phase != .stopped else { return nil }
++        let title: String
++        switch phase {
++        case .preparing: title = "研究模型準備中"
++        case .running: title = "研究模型數值驗證"
++        case .completed: title = "研究測試完成"
++        case .failed: title = "研究測試未通過"
++        case .stopped: return nil
++        }
++        return Activity(id: Self.activityID, kind: .research, title: title,
++                        detail: "外部研究事件 · 無登入認證功能", progress: progress,
++                        ttl: phase == .completed || phase == .failed ? 8 : 120)
++    }
++}
++
++// 固定模型及測試向量契約。僅對合成資料使用，不能作為人臉辨識或活體門檻。
++public enum ResearchModel: String, CaseIterable, Codable {
++    case face = "FacePrintArcFace", anti = "AntiSpoofLiveness"
++    public var packageName: String { rawValue + "-Research-v2.mlpackage" }
++    public var inputShape: [Int] { self == .face ? [1,1,112,112] : [1,1,384,384] }
++    public var outputShapes: [String: [Int]] {
++        self == .face ? ["faceprint":[1,512], "confidence":[1,1]] :
++        ["liveness_score":[1,1], "embedding":[1,256], "log_cosine":[1,1]]
++    }
++    // SHA-256 來自本輪直接讀取兩套 v2 ZIP；固定至實際套件的三個檔案。
++    public var fileHashes: [String: String] {
++        let root = "Data/com.apple.CoreML/"
++        switch self {
++        case .face: return [
++            "Manifest.json":"b61668c1a39eb5b107c57ba98cc123e9152a68d3d6912092a752d7d70174e620",
++            root+"model.mlmodel":"598193bd9f1d4b39a78d6487e6766d3cd6319ae6bfe364547e15b3a9f00c2a84",
++            root+"weights/weight.bin":"188f9d37737bc4a6acd9c84658b07883dababaa9d35104ff0c61db0ffa181046"]
++        case .anti: return [
++            "Manifest.json":"2be672c4a954bc9c7e2880d82d435e364b1935881c135154806eacbc15ec3f82",
++            root+"model.mlmodel":"f116355aa49135765a57a0eb7b0f4c93389018bb139ef9e5d9ff4bacc0c816c9",
++            root+"weights/weight.bin":"0c33a0041582bf03bfd9c71192260bc6a593ac67679abff0a42114e122c4eb13"]
++        }
++    }
++}
++
++public struct ResearchFixtureOutput: Decodable {
++    public let shape: [Int]
++    public let values: [Float]
++}
++public struct ResearchFixture: Decodable {
++    public let model: ResearchModel
++    public let `case`: String
++    public let input_file: String
++    public let input_shape: [Int]
++    public let input_sha256: String
++    public let outputs: [String: ResearchFixtureOutput]
++    public var isValid: Bool {
++        Self.cases.contains(`case`) && input_file == model.rawValue + "__" + `case` + ".f32" &&
++        input_shape == model.inputShape && input_sha256.count == 64 &&
++        input_sha256.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } &&
++        Set(outputs.keys) == Set(model.outputShapes.keys) && outputs.allSatisfy { key, output in
++            output.shape == model.outputShapes[key] && output.values.count == output.shape.reduce(1, *) && output.values.allSatisfy(\.isFinite)
++        }
++    }
++    public static let cases: Set<String> = ["zero","mid","gradient","noise","white","checker","low_gradient","center_square"]
++}
++public struct ResearchManifest: Decodable {
++    public static let sha256 = "1788f3becdc466f7f407bf487d373e9d7883cbcb268b268e052c037eec2162cd"
++    public let cases: [ResearchFixture]
++    // 不允許重複測試、缺漏模型或只執行部分成功案例。
++    public var isValid: Bool {
++        cases.count == 16 && cases.allSatisfy(\.isValid) && ResearchModel.allCases.allSatisfy { model in
++            let subset = cases.filter { $0.model == model }
++            return subset.count == 8 && Set(subset.map(\.`case`)) == ResearchFixture.cases
++        }
++    }
++}
++
++public struct ResearchComparison: Codable, Equatable {
++    public let maxAbs: Double
++    public let cosine: Double?
++    public let passed: Bool
++    // 門檻沿用 Stage 4 原生探針，只評估數值一致性，零向量不接受為特徵。
++    public static func compare(_ actual: [Float], _ expected: [Float]) -> Self? {
++        guard !actual.isEmpty, actual.count == expected.count,
++              actual.allSatisfy(\.isFinite), expected.allSatisfy(\.isFinite) else { return nil }
++        var maxAbs = 0.0, dot = 0.0, aa = 0.0, bb = 0.0
++        var passed = true
++        for (a,b) in zip(actual,expected) {
++            let x = Double(a), y = Double(b), error = abs(x-y)
++            maxAbs = max(maxAbs,error); dot += x*y; aa += x*x; bb += y*y
++            passed = passed && error <= 0.0005 + 0.001 * abs(y)
++        }
++        var cosine: Double? = nil
++        if actual.count > 1 {
++            guard aa > 0, bb > 0 else { return Self(maxAbs:maxAbs, cosine:nil, passed:false) }
++            let value = dot / sqrt(aa*bb)
++            cosine = value
++            passed = passed && value >= 0.9999
++        }
++        return Self(maxAbs:maxAbs, cosine:cosine, passed:passed)
++    }
++}
+--- a/Sources/LegacyIsland/main.swift
++++ b/Sources/LegacyIsland/main.swift
+@@ -17,6 +17,7 @@
+     private var symbol: String {
+         switch activity?.kind {
+         case .face: return "faceid"
++        case .research: return "waveform.path.ecg"
+         case .agent: return "terminal"
+         case .music: return "music.note"
+         case .battery: return "battery.75"
+@@ -103,6 +104,7 @@
+         // 外部事件僅作 UI 顯示；認證、密碼與攝影機均不在此程序處理。
+         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)), name: Activity.notification, object: nil, suspensionBehavior: .drop)
+         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveFace(_:)), name: FaceEvent.notification, object: nil, suspensionBehavior: .drop)
++        DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveResearch(_:)), name: ResearchEvent.notification, object: nil, suspensionBehavior: .drop)
+         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged(_:)), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+         let workspace = NSWorkspace.shared.notificationCenter
+         workspace.addObserver(self, selector: #selector(suspend(_:)), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+@@ -147,6 +149,14 @@
+               payload.utf8.count <= 512,
+               let event = try? JSONDecoder().decode(FaceEvent.self, from: Data(payload.utf8)), event.isValid else { return }
+         if event.phase == .stopped { store.remove("face:external"); updateDisplay(); return }
++        if let activity = event.activity { submit(activity) }
++    }
++    // 研究通道獨立，且不接受外部任意文案或認證結果。
++    @objc private func receiveResearch(_ note: Notification) {
++        guard sessionActive, let payload = note.userInfo?["json"] as? String,
++              payload.utf8.count <= 512,
++              let event = try? JSONDecoder().decode(ResearchEvent.self, from: Data(payload.utf8)), event.isValid else { return }
++        if event.phase == .stopped { store.remove(ResearchEvent.activityID); updateDisplay(); return }
+         if let activity = event.activity { submit(activity) }
+     }
+     private func updateDisplay() {
+--- a/Sources/rmresearch/main.swift
++++ b/Sources/rmresearch/main.swift
+@@ -0,0 +1,161 @@
++import Foundation
++import IslandCore
++#if os(macOS)
++import CoreML
++import CryptoKit
++import AVFoundation
++
++// 此執行檔只有研究測試與唯讀硬體列舉，沒有 Keychain、密碼、登入項目或認證接口。
++enum ResearchError: Error { case invalid(String) }
++func require(_ condition: Bool, _ reason: String) throws {
++    if !condition { throw ResearchError.invalid(reason) }
++}
++func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format:"%02x",$0) }.joined() }
++func fileSHA(_ url: URL) throws -> String {
++    let file = try FileHandle(forReadingFrom: url); defer { try? file.close() }
++    var h = SHA256()
++    while let data = try file.read(upToCount: 1024*1024), !data.isEmpty { h.update(data: data) }
++    return h.finalize().map { String(format:"%02x",$0) }.joined()
++}
++func publish(_ phase: ResearchEvent.Phase, _ progress: Double? = nil, enabled: Bool) {
++    guard enabled, let data = try? JSONEncoder().encode(ResearchEvent(phase, progress:progress)),
++          let payload = String(data:data, encoding:.utf8) else { return }
++    DistributedNotificationCenter.default().postNotificationName(ResearchEvent.notification,
++        object:nil, userInfo:["json":payload], deliverImmediately:true)
++}
++// 僅接受固定套件的三個普通檔案；複製到私有暫存目錄再驗證，避免執行未驗證的模型。
++func stage(_ source: URL, _ destination: URL, _ kind: ResearchModel) throws {
++    let fm = FileManager.default
++    let keys: Set<URLResourceKey> = [.isDirectoryKey,.isRegularFileKey,.isSymbolicLinkKey]
++    let top = try source.resourceValues(forKeys:keys)
++    try require(top.isDirectory == true && top.isSymbolicLink != true,"invalid package directory")
++    var enumerationFailed = false
++    guard let enumerator = fm.enumerator(at:source, includingPropertiesForKeys:Array(keys), options:[], errorHandler:{_,_ in enumerationFailed = true; return false}) else {
++        throw ResearchError.invalid("cannot enumerate package")
++    }
++    var seen = Set<String>()
++    for case let url as URL in enumerator {
++        let values = try url.resourceValues(forKeys:keys)
++        try require(values.isSymbolicLink != true,"symbolic link in package")
++        if values.isDirectory == true { continue }
++        try require(values.isRegularFile == true,"nonregular package entry")
++        let relative = String(url.path.dropFirst(source.path.count + 1))
++        guard let hash = kind.fileHashes[relative] else { throw ResearchError.invalid("unexpected package entry: \(relative)") }
++        let dest = destination.appendingPathComponent(relative)
++        try fm.createDirectory(at:dest.deletingLastPathComponent(),withIntermediateDirectories:true)
++        try fm.copyItem(at:url,to:dest)
++        let digest = try fileSHA(dest)
++        try require(digest == hash,"model checksum mismatch: \(relative)")
++        seen.insert(relative)
++    }
++    try require(!enumerationFailed && seen == Set(kind.fileHashes.keys),"incomplete model package")
++}
++func checkFeatures(_ descriptions: [String:MLFeatureDescription], _ shapes: [String:[Int]]) throws {
++    try require(Set(descriptions.keys) == Set(shapes.keys),"unexpected model feature names")
++    for (name,shape) in shapes {
++        guard let c = descriptions[name]?.multiArrayConstraint else { throw ResearchError.invalid("missing multiarray constraint") }
++        try require(c.shape.map(\.intValue) == shape && c.dataType == .float32,"feature shape/type mismatch: \(name)")
++    }
++}
++// 使用多維索引讀寫，避免假定 Apple Runtime 的輸出 stride 一定連續。
++func index(_ n: Int, shape:[Int]) -> [NSNumber] {
++    var i=n; var result=[NSNumber](repeating:0,count:shape.count)
++    for d in shape.indices.reversed() { result[d]=NSNumber(value:i % shape[d]); i /= shape[d] }
++    return result
++}
++func makeInput(_ fixture: ResearchFixture, directory: URL) throws -> MLMultiArray {
++    let data = try Data(contentsOf:directory.appendingPathComponent(fixture.input_file))
++    let count = fixture.input_shape.reduce(1,*)
++    try require(data.count == count*4 && sha(data) == fixture.input_sha256,"fixture checksum/length")
++    let array = try MLMultiArray(shape:fixture.input_shape.map{NSNumber(value:$0)},dataType:.float32)
++    let bytes = [UInt8](data)
++    for i in 0..<count {
++        let j=i*4
++        let bits=UInt32(bytes[j]) | UInt32(bytes[j+1])<<8 | UInt32(bytes[j+2])<<16 | UInt32(bytes[j+3])<<24
++        let value=Float(bitPattern:bits)
++        try require(value.isFinite,"nonfinite input")
++        array[index(i,shape:fixture.input_shape)]=NSNumber(value:value)
++    }
++    return array
++}
++func runModel(_ kind: ResearchModel, source: URL, work: URL, fixtureDir: URL,
++              fixtures:[ResearchFixture], done:inout Int, events:Bool) throws -> [[String:Any]] {
++    let staged=work.appendingPathComponent(kind.packageName,isDirectory:true)
++    try stage(source,staged,kind)
++    let started=ProcessInfo.processInfo.systemUptime
++    let compiled=try MLModel.compileModel(at:staged)
++    defer { try? FileManager.default.removeItem(at:compiled) }
++    let cfg=MLModelConfiguration(); cfg.computeUnits = .cpuOnly
++    let model=try MLModel(contentsOf:compiled,configuration:cfg)
++    let startupMS=(ProcessInfo.processInfo.systemUptime-started)*1000
++    try checkFeatures(model.modelDescription.inputDescriptionsByName,["facecrop":kind.inputShape])
++    try checkFeatures(model.modelDescription.outputDescriptionsByName,kind.outputShapes)
++    var rows:[[String:Any]]=[]
++    // 每次僅保留一個模型；完成其八組測試後才載入下一個，降低尖峰記憶體。
++    for fixture in fixtures {
++        let array=try makeInput(fixture,directory:fixtureDir)
++        let features=try MLDictionaryFeatureProvider(dictionary:["facecrop":MLFeatureValue(multiArray:array)])
++        let t=ProcessInfo.processInfo.systemUptime
++        let output=try model.prediction(from:features)
++        let ms=(ProcessInfo.processInfo.systemUptime-t)*1000
++        for name in fixture.outputs.keys.sorted() {
++            guard let expected=fixture.outputs[name], let a=output.featureValue(for:name)?.multiArrayValue else { throw ResearchError.invalid("missing output") }
++            try require(a.shape.map(\.intValue)==expected.shape && a.dataType == .float32 && a.count==expected.values.count,"output contract")
++            let actual=(0..<a.count).map{a[index($0,shape:expected.shape)].floatValue}
++            guard let comparison=ResearchComparison.compare(actual,expected.values) else { throw ResearchError.invalid("invalid output") }
++            var row:[String:Any]=["model":kind.rawValue,"case":fixture.case,"output":name,"max_abs":comparison.maxAbs,
++                "passed":comparison.passed,"cpu_ms":ms,"startup_ms":startupMS]
++            if let cosine=comparison.cosine { row["cosine"]=cosine }
++            rows.append(row)
++        }
++        done += 1; publish(.running,Double(done)/16,enabled:events)
++    }
++    return rows
++}
++func json(_ object:[String:Any]) throws {
++    print(String(decoding:try JSONSerialization.data(withJSONObject:object,options:[.prettyPrinted,.sortedKeys]),as:UTF8.self))
++}
++func run() throws -> Bool {
++    let args=CommandLine.arguments
++    // 只列舉裝置種類和數量；不開啟攝影機、不申請權限、不將裝置判定為可信。
++    if args.count==2 && args[1]=="camera-inventory" {
++        let types: [AVCaptureDevice.DeviceType]
++        if #available(macOS 14.0, *) { types = [.builtInWideAngleCamera,.external] }
++        else { types = [.builtInWideAngleCamera,.externalUnknown] }
++        let discovery=AVCaptureDevice.DiscoverySession(deviceTypes:types,mediaType:.video,position:.unspecified)
++        let cameras=discovery.devices.map{["device_type":$0.deviceType.rawValue,"connected":$0.isConnected] as [String:Any]}
++        try json(["devices":cameras,"authorization_status":AVCaptureDevice.authorizationStatus(for:.video).rawValue,
++            "source_trust_verified":false,"capture_started":false,"authentication_approved":false]); return true
++    }
++    try require((args.count==5 || (args.count==6 && args[5]=="--island")) && args[1]=="validate",
++        "usage: rmresearch validate FACE.mlpackage ANTI.mlpackage FIXTURES [--island] | camera-inventory")
++    let events=args.count==6
++    let dir=URL(fileURLWithPath:args[4],isDirectory:true).standardizedFileURL
++    let data=try Data(contentsOf:dir.appendingPathComponent("manifest.json"))
++    try require(sha(data)==ResearchManifest.sha256,"fixture manifest hash mismatch")
++    let manifest=try JSONDecoder().decode(ResearchManifest.self,from:data)
++    try require(manifest.isValid,"invalid fixture manifest")
++    let work=FileManager.default.temporaryDirectory.appendingPathComponent("rmresearch-"+UUID().uuidString,isDirectory:true)
++    try FileManager.default.createDirectory(at:work,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
++    defer { try? FileManager.default.removeItem(at:work) }
++    publish(.preparing,enabled:events)
++    do {
++        var rows:[[String:Any]]=[]; var done=0
++        for (kind,path) in [(ResearchModel.face,args[2]),(.anti,args[3])] {
++            publish(.preparing,Double(done)/16,enabled:events)
++            rows += try autoreleasepool { try runModel(kind,source:URL(fileURLWithPath:path).standardizedFileURL,work:work,
++                fixtureDir:dir,fixtures:manifest.cases.filter{$0.model==kind},done:&done,events:events) }
++        }
++        let passed=done==16 && rows.count==40 && rows.allSatisfy{$0["passed"] as? Bool == true}
++        try json(["passed":passed,"native_prediction_executed":true,"authentication_approved":false,
++            "synthetic_only":true,"os":ProcessInfo.processInfo.operatingSystemVersionString,"outputs":rows])
++        publish(passed ? .completed : .failed,1,enabled:events)
++        return passed
++    } catch { publish(.failed,enabled:events); throw error }
++}
++do { exit(try run() ? 0 : 1) } catch { fputs("Research error: \(error)\n",stderr); exit(2) }
++#else
++// Linux 只能編譯共用契約和測試；禁止輸出偽造的 Core ML 原生測試結果。
++fputs("rmresearch requires macOS 12 or later and Apple Core ML.\n",stderr)
++exit(2)
++#endif
+--- a/Tests/IslandCoreTests/ResearchTests.swift
++++ b/Tests/IslandCoreTests/ResearchTests.swift
+@@ -0,0 +1,48 @@
++import XCTest
++@testable import IslandCore
++final class ResearchTests: XCTestCase {
++    // 研究活動固定文案、獨立 ID，不能被誤認為登入成功。
++    func testResearchEventIsolation() {
++        let event = ResearchEvent(.completed,progress:1)
++        XCTAssertNotEqual(event.activity?.id, FaceEvent(phase:.candidate).activity?.id)
++        XCTAssertTrue(event.activity?.detail.contains("無登入認證功能") == true)
++        XCTAssertNil(ResearchEvent(.stopped).activity)
++        XCTAssertFalse(ResearchEvent(.running,progress: .nan).isValid)
++        XCTAssertFalse(ResearchEvent(.running,progress: 1.01).isValid)
++    }
++    func testInvalidResearchVersionAndPhase() throws {
++        let event = try JSONDecoder().decode(ResearchEvent.self,from:Data(#"{"version":2,"phase":"completed"}"#.utf8))
++        XCTAssertNil(event.activity)
++        XCTAssertThrowsError(try JSONDecoder().decode(ResearchEvent.self,from:Data(#"{"version":1,"phase":"unlock"}"#.utf8)))
++    }
++    func testNumericGate() {
++        XCTAssertEqual(ResearchComparison.compare([0.1,0.2],[0.1,0.2])?.passed,true)
++        XCTAssertEqual(ResearchComparison.compare([0.3,0.2],[0.1,0.2])?.passed,false)
++        XCTAssertEqual(ResearchComparison.compare([0,0],[0,0])?.passed,false)
++        XCTAssertNil(ResearchComparison.compare([.nan],[0]))
++        XCTAssertNil(ResearchComparison.compare([1],[1,2]))
++        XCTAssertEqual(ResearchComparison.compare([0],[0])?.passed,true)
++    }
++    func testActualManifest() throws {
++        // 使用交付的 Stage 4 固定向量，而非臨時捏造的資料。
++        let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
++        let data = try Data(contentsOf:root.appendingPathComponent("ModelPort/Stage4/fixtures/manifest.json"))
++        let manifest = try JSONDecoder().decode(ResearchManifest.self,from:data)
++        XCTAssertTrue(manifest.isValid)
++        XCTAssertEqual(manifest.cases.reduce(0){$0+$1.outputs.count},40)
++    }
++    func testModelPins() {
++        for model in ResearchModel.allCases {
++            XCTAssertEqual(model.fileHashes.count,3)
++            XCTAssertTrue(model.fileHashes.values.allSatisfy{$0.count==64})
++        }
++    }
++    func testResearchAndFaceActivityCoexist() {
++        var store = ActivityStore()
++        XCTAssertTrue(store.submit(FaceEvent(phase:.scanning).activity!,now:0))
++        XCTAssertTrue(store.submit(ResearchEvent(.running,progress:0.5).activity!,now:1))
++        XCTAssertEqual(store.current(now:1)?.id,"face:external")
++        store.remove("face:external")
++        XCTAssertEqual(store.current(now:1)?.id,ResearchEvent.activityID)
++    }
++}
+--- a/Upstream/RecognizeMe/RecognizeMe/Pipeline/AntiSpoofing/AntiSpoofCoreMLProvider.swift
++++ b/Upstream/RecognizeMe/RecognizeMe/Pipeline/AntiSpoofing/AntiSpoofCoreMLProvider.swift
+@@ -401,6 +401,14 @@
+             )
+             throw err
+         }
++        // Alpha 7：研究模型不能代替正式 PAD 模型；原始 manifest 與認證規則維持不變。
++        if let metadata = loadedModel.modelDescription.metadata[.creatorDefinedKey] as? [String: String],
++           metadata["legacyisland.research_only"] != nil {
++            let err = AntiSpoofProviderError.modelLoadFailed("Research-only model is not approved for authentication.")
++            AntiSpoofAuditLog.record(event: "pad_model_load_failed", modelVersion: loadedManifest.modelVersion,
++                                    detail: err.localizedDescription, fileURL: auditLogURL)
++            throw err
++        }
+         self.model = loadedModel
+ 
+         // 4. Verify 1-input / 3-port Duo-aligned output contract.
+--- a/Upstream/RecognizeMe/RecognizeMe/Pipeline/Models/ArcFaceCoreMLProvider.swift
++++ b/Upstream/RecognizeMe/RecognizeMe/Pipeline/Models/ArcFaceCoreMLProvider.swift
+@@ -75,6 +75,13 @@
+             self.model = try MLModel(contentsOf: finalURL, configuration: config)
+         } catch {
+             throw FacePrintProviderError.modelLoadFailed("\(error.localizedDescription)")
++        }
++
++        // Alpha 7：研究模型只能由 rmresearch 讀取，禁止流入原版註冊或登入流程。
++        // 此標記是額外防護，不能代替正式模型完整性、來源驗證及安全驗收。
++        if let metadata = self.model.modelDescription.metadata[.creatorDefinedKey] as? [String: String],
++           metadata["legacyisland.research_only"] != nil {
++            throw FacePrintProviderError.modelLoadFailed("Research-only model is not approved for authentication.")
+         }
+ 
+         self.inputFeatureName = inputFeatureName
+--- a/docs/alpha7-research.md
++++ b/docs/alpha7-research.md
+@@ -0,0 +1,57 @@
++# LegacyIsland 0.5.0 Alpha 7：雙模型原生研究入口
++
++## 目的與界線
++
++延續 Alpha 6 及 ModelPort Stage 4。兩套 FP32 v2 模型已完成 Linux 離線差分研究，本版新增獨立的 macOS 原生測試入口 `rmresearch`，以及 LegacyIsland 顯示研究進度的獨立通知通道。它不使用原版認證 pipeline、Keychain、登入項目、密碼或系統解鎖功能，也不開啟攝影機。未獲安全驗收的模型不得用於登入認證。原版 RecognizeMe 的兩個 provider 新增研究標記拒絕檢查，原有門檻、manifest、攝影機信任、認證與安裝程式保持原樣。研究標記可被篡改，並非完整的來源認證或安全機制。
++
++## 使用固定版本模型
++
++從使用者 Google Drive 的 LegacyIsland 目錄取得以下兩個 ZIP，解壓後保留 `.mlpackage` 目錄及其原始檔案名稱。模型未重複打包。
++
++* FacePrintArcFace-Research-v2.mlpackage.zip： https://drive.google.com/file/d/1zp_bxcnkTZVtruGpymI-28JUyyVjsMmJ/view
++* AntiSpoofLiveness-Research-v2.mlpackage.zip： https://drive.google.com/file/d/1JVAKNrK1gtUbrk8V1V0MmVDsH-ghDOWC/view
++
++原版活體模型的非商業研究授權在 `ModelPort/Stage4/AntiSpoof-UPSTREAM-LICENSE.txt`，須保留；來源 ZIP 內 license metadata 為空，不代表權重沒有授權限制。請勿用這些研究模型替換原版應用程式的資源。
++
++## macOS 原生建置及集中測試（未執行）
++
++以下指令在有 Apple macOS SDK 的電腦上執行，Intel 目標最低系統 12.0。新版 SDK 必須仍支援 x86_64 與 Monterey deployment target。
++
++```bash
++# 在專案根目錄執行，僅建置本地診斷工具。
++bash scripts/build-research-macos.sh x86_64
++# 可獨立驗證 LegacyIsland App 的建置，無須下載模型。
++bash scripts/build-macos.sh x86_64
++# 先開啟 LegacyIsland 時，可額外顯示研究測試進度。
++# 替換為實際解壓後的套件路徑；不需啟動 RecognizeMe。
++dist/x86_64/rmresearch validate \
++  /path/FacePrintArcFace-Research-v2.mlpackage \
++  /path/AntiSpoofLiveness-Research-v2.mlpackage \
++  ModelPort/Stage4/fixtures --island > native-report.json
++# 唯讀攝影機列舉：不啟動影像流、不申請權限、不核發信任。
++dist/x86_64/rmresearch camera-inventory > camera-report.json
++```
++
++工具驗證固定三個模型檔案的 SHA-256，在私有暫存位置編譯及載入模型，檢查 Float32 張量契約；依序處理兩套模型以降低同時常駐記憶體。使用固定 manifest 與 16 組合成輸入，逐項比對 40 個輸出張量。原生測試門檻沿用 Stage 4，絕對誤差容許值 `0.0005 + 0.001 * abs(reference)`，非純量特徵向量餘弦至少 0.9999。完整案例均通過才 exit 0；數值不符 exit 1，載入、完整性或平台錯誤 exit 2。成功只代表合成資料數值驗收，JSON 永遠標示 `authentication_approved=false`。`startup_ms` 包含模型編譯、載入，`cpu_ms` 只計 prediction；尚未測量記憶體、能源或真實辨識效能。
++
++外部研究事件以固定文案顯示，標明無登入認證功能。與原本 FaceEvent 使用不同 ID、不同通知名稱；研究活動優先級低於正式人臉活動；停止事件移除研究活動。通知無身分驗證，且鎖定/睡眠時沿用既有 UI 隱藏機制，不能作為認證訊號。
++
++## 本輪已驗證
++
++* Swift 6.2.1 Linux：16 項 XCTest（原有 10、新增 6）全部通過。
++* FaceLab：6 項 unittest 通過；既有模型完整性檢查 1 項通過。
++* Stage 4 所附 SHA256SUMS 檢查全數通過。
++* 兩套 v2 ZIP 內各三個文件雜湊與新 Swift pin 一致。
++* macOS 12 目標的四份修改 Swift 檔案分別通過語法解析（沒有 SDK typecheck）。
++* Linux 研究工具拒絕執行原生測試，退出碼 2。
++
++## 剩餘阻塞
++
++1. macOS SDK 建置、原版 RecognizeMe x86_64 的 Xcode 專案相容性及編譯問題仍未驗證。原版 `project.xcproj` 採新版 Xcode 專案格式；舊版 Xcode 支援狀況待驗證。既有 `scripts/compile-recognizeme-source.sh` 只做無模型診斷編譯，不能安裝其產物。
++2. T450 Monterey 的原生 16 組推論、實際延遲、實體攝影機來源診斷待執行。
++3. 原版攝影機信任判定不變；T450 的攝影機可能被拒絕。讀取列舉結果不構成信任判定。
++4. 原版 FacePrint `.mlmodelc` 缺失 LFS 輔助檔；原版模型的完整性不通過。候選 v2 不能代替正式認證資源。
++5. 原版環形註冊 UI 沿用 Alpha 6；本版未進行原版 UI/鎖屏執行驗證。新研究 CLI 僅合成資料、不含人臉影像擷取。
++6. 未完成真實人臉及活體辨識驗收、安全認證、開機登入或認證部署。
++
++所有測試紀錄見 `reports/alpha7/`，Stage 4 原始數值報告與 fixture 一併保留。
+--- a/scripts/build-macos.sh
++++ b/scripts/build-macos.sh
+@@ -31,7 +31,7 @@
+ trap 'rm -rf "$STAGE"' EXIT
+ ditto "$APP" "$STAGE/LegacyIsland.app"
+ ln -s /Applications "$STAGE/Applications"
+-DMG="$OUT/LegacyIsland-0.2.0-$ARCH.dmg"
++DMG="$OUT/LegacyIsland-0.5.0-alpha7-$ARCH.dmg"
+ hdiutil create -ov -volname LegacyIsland -srcfolder "$STAGE" -format UDZO "$DMG"
+ (cd "$OUT" && shasum -a 256 "$(basename "$DMG")" > SHA256SUMS.txt)
+ echo "Built: $DMG"
+--- a/scripts/build-research-macos.sh
++++ b/scripts/build-research-macos.sh
+@@ -0,0 +1,19 @@
++#!/bin/bash
++# 只編譯獨立研究工具；不安裝、不登入、不需要模型，也不修改系統設定。
++set -euo pipefail
++cd "$(dirname "$0")/.."
++[[ "$(uname -s)" == Darwin ]] || { echo 'macOS SDK required' >&2; exit 2; }
++ARCH="${1:-$(uname -m)}"
++case "$ARCH" in x86_64|arm64) ;; *) echo 'Unsupported architecture' >&2; exit 2;; esac
++export MACOSX_DEPLOYMENT_TARGET=12.0
++xcrun --sdk macosx --show-sdk-version
++swift build -c release --arch "$ARCH" --product rmresearch
++BIN="$(swift build -c release --arch "$ARCH" --show-bin-path)/rmresearch"
++lipo -verify_arch "$ARCH" "$BIN"
++vtool -show-build "$BIN" | awk '/minos/ { if ($2 != "12.0" && $2 != "12.0.0") exit 1; found=1 } END { if (!found) exit 1 }'
++mkdir -p "dist/$ARCH"
++cp "$BIN" "dist/$ARCH/rmresearch"
++# 僅本地 ad-hoc 簽章，未公證，不修改安全設定。
++codesign --force --sign - "dist/$ARCH/rmresearch"
++codesign --verify --strict "dist/$ARCH/rmresearch"
++echo "Research CLI: dist/$ARCH/rmresearch"

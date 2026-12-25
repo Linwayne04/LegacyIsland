@@ -1,0 +1,71 @@
+Building for debugging...
+[0/21] Write sources
+[4/21] Write swift-version--1BA0962812E73E12.txt
+[6/24] Compiling IslandCore FaceEvent.swift
+[7/24] Compiling IslandCore Activity.swift
+[8/24] Emitting module IslandCore
+[9/25] Wrapping AST for IslandCore for debugging
+[11/32] Emitting module LegacyIsland
+[12/32] Emitting module islandctl
+[13/32] Compiling LegacyIsland main.swift
+[15/33] Compiling islandctl main.swift
+[16/34] Compiling IslandCoreTests FaceEventTests.swift
+[16/34] Wrapping AST for LegacyIsland for debugging
+[18/34] Emitting module IslandCoreTests
+[19/34] Compiling IslandCoreTests ActivityTests.swift
+[19/34] Write Objects.LinkFileList
+[22/35] /mnt/data/a6work/LegacyIsland/.build/x86_64-unknown-linux-gnu/debug/LegacyIslandPackageDiscoveredTests.derived/all-discovered-tests.swift
+[23/35] Write sources
+[24/35] Wrapping AST for IslandCoreTests for debugging
+[25/35] Wrapping AST for islandctl for debugging
+[26/35] Write Objects.LinkFileList
+[28/38] Compiling LegacyIslandPackageDiscoveredTests all-discovered-tests.swift
+[29/38] Compiling LegacyIslandPackageDiscoveredTests IslandCoreTests.swift
+[30/38] Emitting module LegacyIslandPackageDiscoveredTests
+[31/39] /mnt/data/a6work/LegacyIsland/.build/x86_64-unknown-linux-gnu/debug/LegacyIslandPackageTests.derived/runner.swift
+[32/39] Write sources
+[33/39] Linking LegacyIsland
+[34/39] Wrapping AST for LegacyIslandPackageDiscoveredTests for debugging
+[35/41] Linking islandctl
+[37/41] Compiling LegacyIslandPackageTests runner.swift
+[38/41] Emitting module LegacyIslandPackageTests
+[39/42] Wrapping AST for LegacyIslandPackageTests for debugging
+[40/42] Write Objects.LinkFileList
+[41/42] Linking LegacyIslandPackageTests.xctest
+Build complete! (8.07s)
+Test Suite 'All tests' started at 2026-12-03 05:14:37.749
+Test Suite 'debug.xctest' started at 2026-12-03 05:14:37.750
+Test Suite 'ActivityTests' started at 2026-12-03 05:14:37.750
+Test Case 'ActivityTests.testBoundedQueue' started at 2026-12-03 05:14:37.750
+Test Case 'ActivityTests.testBoundedQueue' passed (0.001 seconds)
+Test Case 'ActivityTests.testInvalidInput' started at 2026-12-03 05:14:37.751
+Test Case 'ActivityTests.testInvalidInput' passed (0.101 seconds)
+Test Case 'ActivityTests.testJSONRoundTrip' started at 2026-12-03 05:14:37.852
+Test Case 'ActivityTests.testJSONRoundTrip' passed (0.001 seconds)
+Test Case 'ActivityTests.testPriorityAndExpiry' started at 2026-12-03 05:14:37.853
+Test Case 'ActivityTests.testPriorityAndExpiry' passed (0.0 seconds)
+Test Case 'ActivityTests.testUpdateAndTie' started at 2026-12-03 05:14:37.853
+Test Case 'ActivityTests.testUpdateAndTie' passed (0.0 seconds)
+Test Suite 'ActivityTests' passed at 2026-12-03 05:14:37.853
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.103 (0.103) seconds
+Test Suite 'FaceEventTests' started at 2026-12-03 05:14:37.853
+Test Case 'FaceEventTests.testCandidateDisplayOnly' started at 2026-12-03 05:14:37.853
+Test Case 'FaceEventTests.testCandidateDisplayOnly' passed (0.0 seconds)
+Test Case 'FaceEventTests.testInvalidProgress' started at 2026-12-03 05:14:37.853
+Test Case 'FaceEventTests.testInvalidProgress' passed (0.0 seconds)
+Test Case 'FaceEventTests.testPriorityAndCleanup' started at 2026-12-03 05:14:37.854
+Test Case 'FaceEventTests.testPriorityAndCleanup' passed (0.0 seconds)
+Test Case 'FaceEventTests.testStopped' started at 2026-12-03 05:14:37.854
+Test Case 'FaceEventTests.testStopped' passed (0.0 seconds)
+Test Case 'FaceEventTests.testVersionAndUnknownPhase' started at 2026-12-03 05:14:37.854
+Test Case 'FaceEventTests.testVersionAndUnknownPhase' passed (0.0 seconds)
+Test Suite 'FaceEventTests' passed at 2026-12-03 05:14:37.854
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'debug.xctest' passed at 2026-12-03 05:14:37.854
+	 Executed 10 tests, with 0 failures (0 unexpected) in 0.104 (0.104) seconds
+Test Suite 'All tests' passed at 2026-12-03 05:14:37.854
+	 Executed 10 tests, with 0 failures (0 unexpected) in 0.104 (0.104) seconds
+◇ Test run started.
+↳ Testing Library Version: 6.2.1 (c9d57c83568b06d)
+↳ Target Platform: x86_64-unknown-linux-gnu
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

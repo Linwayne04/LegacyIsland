@@ -1,0 +1,10 @@
+# 本機建置產物與系統暫存檔不進版控。
+.build/
+dist/
+.swiftpm/
+.DS_Store
+.model-venv/
+__pycache__/
+*.safetensors
+*.pt
+*.mlpackage/

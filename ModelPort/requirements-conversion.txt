@@ -1,0 +1,5 @@
+# 建議獨立 Python 3.11 虛擬環境；尚未在 macOS CI 驗證此組合。
+coremltools==8.3.0
+torch==2.5.1
+numpy<2
+safetensors==0.5.3

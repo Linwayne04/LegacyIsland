@@ -1,0 +1,49 @@
+{
+  "scope": "synthetic numerical comparison only; not authentication or native Core ML validation",
+  "platform": "x86_64",
+  "torch": "2.10.0+cpu",
+  "tensor_keys": 467,
+  "parameter_count": 43585600,
+  "source_weights_sha256": "da82e6e1dbe98ce23afb78283b858ad65e32484a2bac82e9adae298d04ff845d",
+  "original_weights_sha256": "9c87e9ecfca2f1cc471199bdd6403b23370f9393e7ded86f0b2668cbd790669f",
+  "mil_ops": 165,
+  "cases": {
+    "zero": {
+      "norm": 1.0,
+      "confidence": 0.15531980991363525,
+      "mil_reference_confidence": 0.1556396484375,
+      "cosine_vs_mil_emulation": 0.9999946355819702,
+      "max_abs_embedding_delta": 0.0006788596510887146,
+      "trace_matches": true,
+      "cpu_ms": 68.25162899986026
+    },
+    "mid": {
+      "norm": 1.0,
+      "confidence": 0.23479381203651428,
+      "mil_reference_confidence": 0.23486328125,
+      "cosine_vs_mil_emulation": 0.9999891519546509,
+      "max_abs_embedding_delta": 0.0006722714751958847,
+      "trace_matches": true,
+      "cpu_ms": 93.49123800029702
+    },
+    "gradient": {
+      "norm": 1.0,
+      "confidence": 0.22203941643238068,
+      "mil_reference_confidence": 0.222412109375,
+      "cosine_vs_mil_emulation": 0.9999573230743408,
+      "max_abs_embedding_delta": 0.0011897385120391846,
+      "trace_matches": true,
+      "cpu_ms": 62.25232800034064
+    },
+    "noise": {
+      "norm": 1.0,
+      "confidence": 0.3185111880302429,
+      "mil_reference_confidence": 0.318603515625,
+      "cosine_vs_mil_emulation": 0.9999945759773254,
+      "max_abs_embedding_delta": 0.00042332708835601807,
+      "trace_matches": true,
+      "cpu_ms": 65.59294599992427
+    }
+  },
+  "numerical_gate": true
+}

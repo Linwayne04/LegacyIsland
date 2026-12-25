@@ -1,0 +1,43 @@
+{
+  "arcface_weight_sha256": "9c87e9ecfca2f1cc471199bdd6403b23370f9393e7ded86f0b2668cbd790669f",
+  "adaface_archive_sha256": "c9e699de9809479dd899e3067e045693675d428d11c4bc96be98dfd1f0ffc851",
+  "adaface_archive_members": [
+    ".gitattributes",
+    "README.md",
+    "config.json",
+    "files.txt",
+    "model.safetensors",
+    "wrapper.py",
+    "models/__init__.py",
+    "models/base/__init__.py",
+    "models/base/utils.py",
+    "models/base/configs/example.yaml",
+    "models/iresnet/__init__.py",
+    "models/iresnet/model.py",
+    "models/iresnet/configs/v1_ir101.yaml",
+    "models/iresnet/configs/v1_ir18.yaml",
+    "models/iresnet/configs/v1_ir50.yaml",
+    "pretrained_model/config.yaml",
+    "pretrained_model/model.pt",
+    "pretrained_model/model.yaml"
+  ],
+  "antispoof_mixed": {
+    "files_verified": 4,
+    "canonical_sha256": "28b028c5eb2734198110f4b166eaa5f443f229c1d0c60852f0df26df0c950dc1",
+    "specification_version": 9,
+    "macos12_spec_compatible": false
+  },
+  "antispoof_fp32": {
+    "files_verified": 4,
+    "canonical_sha256": "103dcf107555b996ad514eced85a49ef18cedad87157158147c081b8e3cc7f0b",
+    "specification_version": 9,
+    "macos12_spec_compatible": false
+  },
+  "antispoof_source_checkpoints": [],
+  "original_compiled_auxiliary_lfs_pointers": [
+    "Resources/Models/FacePrintArcFace.mlmodelc/coremldata.bin",
+    "Resources/Models/FacePrintArcFace.mlmodelc/analytics/coremldata.bin"
+  ],
+  "antispoof_export_missing_module": true,
+  "authentication_approved": false
+}

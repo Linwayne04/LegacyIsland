@@ -1,0 +1,85 @@
+[0/1] Planning build
+Building for debugging...
+[0/6] Write sources
+[1/6] Write swift-version--1BA0962812E73E12.txt
+[3/6] Compiling LegacyIsland main.swift
+[4/6] Emitting module LegacyIsland
+[5/7] Write Objects.LinkFileList
+[6/7] Linking LegacyIsland
+Build complete! (0.52s)
+Test Suite 'All tests' started at 2026-12-03 07:54:01.151
+Test Suite 'debug.xctest' started at 2026-12-03 07:54:01.155
+Test Suite 'ActivityTests' started at 2026-12-03 07:54:01.155
+Test Case 'ActivityTests.testBoundedQueue' started at 2026-12-03 07:54:01.155
+Test Case 'ActivityTests.testBoundedQueue' passed (0.002 seconds)
+Test Case 'ActivityTests.testInvalidInput' started at 2026-12-03 07:54:01.157
+Test Case 'ActivityTests.testInvalidInput' passed (0.101 seconds)
+Test Case 'ActivityTests.testJSONRoundTrip' started at 2026-12-03 07:54:01.258
+Test Case 'ActivityTests.testJSONRoundTrip' passed (0.001 seconds)
+Test Case 'ActivityTests.testPriorityAndExpiry' started at 2026-12-03 07:54:01.259
+Test Case 'ActivityTests.testPriorityAndExpiry' passed (0.0 seconds)
+Test Case 'ActivityTests.testSnapshotDoesNotDuplicateUpdatedActivity' started at 2026-12-03 07:54:01.259
+Test Case 'ActivityTests.testSnapshotDoesNotDuplicateUpdatedActivity' passed (0.0 seconds)
+Test Case 'ActivityTests.testSnapshotPriorityAndSecondaryExpiry' started at 2026-12-03 07:54:01.259
+Test Case 'ActivityTests.testSnapshotPriorityAndSecondaryExpiry' passed (0.0 seconds)
+Test Case 'ActivityTests.testUpdateAndTie' started at 2026-12-03 07:54:01.260
+Test Case 'ActivityTests.testUpdateAndTie' passed (0.0 seconds)
+Test Suite 'ActivityTests' passed at 2026-12-03 07:54:01.260
+	 Executed 7 tests, with 0 failures (0 unexpected) in 0.104 (0.104) seconds
+Test Suite 'DisplayPlacementTests' started at 2026-12-03 07:54:01.260
+Test Case 'DisplayPlacementTests.testDisconnectFallsBack' started at 2026-12-03 07:54:01.260
+Test Case 'DisplayPlacementTests.testDisconnectFallsBack' passed (0.0 seconds)
+Test Case 'DisplayPlacementTests.testExpandedAndIdle' started at 2026-12-03 07:54:01.260
+Test Case 'DisplayPlacementTests.testExpandedAndIdle' passed (0.0 seconds)
+Test Case 'DisplayPlacementTests.testExternalNegativeCoordinates' started at 2026-12-03 07:54:01.260
+Test Case 'DisplayPlacementTests.testExternalNegativeCoordinates' passed (0.0 seconds)
+Test Case 'DisplayPlacementTests.testNoDisplayAndInvalid' started at 2026-12-03 07:54:01.260
+Test Case 'DisplayPlacementTests.testNoDisplayAndInvalid' passed (0.0 seconds)
+Test Case 'DisplayPlacementTests.testPrimaryChangeMigratesEvenWhenOldDisplayConnected' started at 2026-12-03 07:54:01.260
+Test Case 'DisplayPlacementTests.testPrimaryChangeMigratesEvenWhenOldDisplayConnected' passed (0.0 seconds)
+Test Case 'DisplayPlacementTests.testPrimaryOverridesPreviousDisplay' started at 2026-12-03 07:54:01.261
+Test Case 'DisplayPlacementTests.testPrimaryOverridesPreviousDisplay' passed (0.0 seconds)
+Test Case 'DisplayPlacementTests.testSecondaryActivityHeightBounded' started at 2026-12-03 07:54:01.261
+Test Case 'DisplayPlacementTests.testSecondaryActivityHeightBounded' passed (0.0 seconds)
+Test Case 'DisplayPlacementTests.testSmallDisplayClamps' started at 2026-12-03 07:54:01.261
+Test Case 'DisplayPlacementTests.testSmallDisplayClamps' passed (0.0 seconds)
+Test Case 'DisplayPlacementTests.testTransientMissingPrimaryKeepsPrevious' started at 2026-12-03 07:54:01.261
+Test Case 'DisplayPlacementTests.testTransientMissingPrimaryKeepsPrevious' passed (0.0 seconds)
+Test Suite 'DisplayPlacementTests' passed at 2026-12-03 07:54:01.261
+	 Executed 9 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'FaceEventTests' started at 2026-12-03 07:54:01.261
+Test Case 'FaceEventTests.testCandidateDisplayOnly' started at 2026-12-03 07:54:01.261
+Test Case 'FaceEventTests.testCandidateDisplayOnly' passed (0.0 seconds)
+Test Case 'FaceEventTests.testInvalidProgress' started at 2026-12-03 07:54:01.261
+Test Case 'FaceEventTests.testInvalidProgress' passed (0.0 seconds)
+Test Case 'FaceEventTests.testPriorityAndCleanup' started at 2026-12-03 07:54:01.261
+Test Case 'FaceEventTests.testPriorityAndCleanup' passed (0.0 seconds)
+Test Case 'FaceEventTests.testStopped' started at 2026-12-03 07:54:01.261
+Test Case 'FaceEventTests.testStopped' passed (0.0 seconds)
+Test Case 'FaceEventTests.testVersionAndUnknownPhase' started at 2026-12-03 07:54:01.261
+Test Case 'FaceEventTests.testVersionAndUnknownPhase' passed (0.0 seconds)
+Test Suite 'FaceEventTests' passed at 2026-12-03 07:54:01.262
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Suite 'ResearchTests' started at 2026-12-03 07:54:01.262
+Test Case 'ResearchTests.testActualManifest' started at 2026-12-03 07:54:01.262
+Test Case 'ResearchTests.testActualManifest' passed (0.006 seconds)
+Test Case 'ResearchTests.testInvalidResearchVersionAndPhase' started at 2026-12-03 07:54:01.268
+Test Case 'ResearchTests.testInvalidResearchVersionAndPhase' passed (0.0 seconds)
+Test Case 'ResearchTests.testModelPins' started at 2026-12-03 07:54:01.268
+Test Case 'ResearchTests.testModelPins' passed (0.0 seconds)
+Test Case 'ResearchTests.testNumericGate' started at 2026-12-03 07:54:01.268
+Test Case 'ResearchTests.testNumericGate' passed (0.0 seconds)
+Test Case 'ResearchTests.testResearchAndFaceActivityCoexist' started at 2026-12-03 07:54:01.268
+Test Case 'ResearchTests.testResearchAndFaceActivityCoexist' passed (0.0 seconds)
+Test Case 'ResearchTests.testResearchEventIsolation' started at 2026-12-03 07:54:01.268
+Test Case 'ResearchTests.testResearchEventIsolation' passed (0.0 seconds)
+Test Suite 'ResearchTests' passed at 2026-12-03 07:54:01.269
+	 Executed 6 tests, with 0 failures (0 unexpected) in 0.007 (0.007) seconds
+Test Suite 'debug.xctest' passed at 2026-12-03 07:54:01.269
+	 Executed 27 tests, with 0 failures (0 unexpected) in 0.113 (0.113) seconds
+Test Suite 'All tests' passed at 2026-12-03 07:54:01.269
+	 Executed 27 tests, with 0 failures (0 unexpected) in 0.113 (0.113) seconds
+◇ Test run started.
+↳ Testing Library Version: 6.2.1 (c9d57c83568b06d)
+↳ Target Platform: x86_64-unknown-linux-gnu
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.

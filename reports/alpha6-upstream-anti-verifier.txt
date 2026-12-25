@@ -1,0 +1,1 @@
+Verified AntiSpoofLiveness v1.0.0 (AntiSpoofLiveness.mlpackage) SHA-256=28b028c5eb2734198110f4b166eaa5f443f229c1d0c60852f0df26df0c950dc1

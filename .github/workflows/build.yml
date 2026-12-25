@@ -1,0 +1,51 @@
+# 僅使用手動觸發與指定路徑的 push；無寫入權限，不發佈 release。
+name: LegacyIsland CI
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Sources/**'
+      - 'FaceLab/**'
+      - 'Integrations/**'
+      - 'Tests/**'
+      - 'Packaging/**'
+      - 'scripts/**'
+      - 'Package.swift'
+      - '.github/workflows/build.yml'
+permissions:
+  contents: read
+jobs:
+  macos-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Intel host
+        run: test "$(uname -m)" = x86_64
+      - name: Test (includes macOS UI compilation)
+        run: swift test
+      - name: Package Monterey Intel DMG
+        run: bash scripts/build-macos.sh x86_64
+      - name: Upload test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LegacyIsland-Intel-Alpha
+          path: |
+            dist/x86_64/*.dmg
+            dist/x86_64/SHA256SUMS.txt
+            dist/x86_64/*.macho.txt
+          if-no-files-found: error
+          retention-days: 7
+  offline-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test face matching math
+        run: |
+          python -m pip install -r FaceLab/requirements.txt
+          cd FaceLab
+          python -m unittest -v test_engine

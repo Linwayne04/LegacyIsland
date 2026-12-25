@@ -1,0 +1,12 @@
+{
+  "AntiSpoofLiveness-Research-v2.mlpackage.zip": {
+    "Data/com.apple.CoreML/weights/weight.bin": "0c33a0041582bf03bfd9c71192260bc6a593ac67679abff0a42114e122c4eb13",
+    "Data/com.apple.CoreML/model.mlmodel": "f116355aa49135765a57a0eb7b0f4c93389018bb139ef9e5d9ff4bacc0c816c9",
+    "Manifest.json": "2be672c4a954bc9c7e2880d82d435e364b1935881c135154806eacbc15ec3f82"
+  },
+  "FacePrintArcFace-Research-v2.mlpackage.zip": {
+    "Data/com.apple.CoreML/weights/weight.bin": "188f9d37737bc4a6acd9c84658b07883dababaa9d35104ff0c61db0ffa181046",
+    "Data/com.apple.CoreML/model.mlmodel": "598193bd9f1d4b39a78d6487e6766d3cd6319ae6bfe364547e15b3a9f00c2a84",
+    "Manifest.json": "b61668c1a39eb5b107c57ba98cc123e9152a68d3d6912092a752d7d70174e620"
+  }
+}
