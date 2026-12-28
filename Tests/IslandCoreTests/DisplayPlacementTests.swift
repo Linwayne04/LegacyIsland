@@ -47,4 +47,41 @@ final class DisplayPlacementTests: XCTestCase {
         let tiny = IslandDisplay(id: 4, visibleFrame: CGRect(x: -100, y: -200, width: 80, height: 40))
         XCTAssertEqual(IslandPlacement.frame(in: tiny, expanded: true, hasActivity: true), tiny.visibleFrame)
     }
+    // M3 MacBook Air 實測幾何：1260 × 819 點，保留區 (553, 791.5, 154, 27.5)。
+    private let m3Screen = CGRect(x: 0, y: 0, width: 1260, height: 819)
+    private func m3() -> IslandDisplay {
+        let gap = IslandPlacement.notch(screen: m3Screen, safeTop: 27.5,
+                                        left: CGRect(x: 0, y: 791.5, width: 553, height: 27.5),
+                                        right: CGRect(x: 707, y: 791.5, width: 553, height: 27.5))
+        return IslandDisplay(id: 5, visibleFrame: CGRect(x: 0, y: 54, width: 1260, height: 737), notch: gap)
+    }
+    func testNotchFromSafeArea() {
+        XCTAssertEqual(m3().notch, CGRect(x: 553, y: 791.5, width: 154, height: 27.5))
+        let side = CGRect(x: 0, y: 791.5, width: 553, height: 27.5)
+        XCTAssertNil(IslandPlacement.notch(screen: m3Screen, safeTop: 0, left: side, right: side))
+        XCTAssertNil(IslandPlacement.notch(screen: m3Screen, safeTop: 27.5, left: nil, right: nil))
+        XCTAssertNil(IslandPlacement.notch(screen: m3Screen, safeTop: 27.5, left: .zero, right: .zero))
+        // 左右區重疊，沒有有效缺口。
+        XCTAssertNil(IslandPlacement.notch(screen: m3Screen, safeTop: 27.5, left: side, right: side))
+    }
+    // 閒置收進瀏海；有活動或展開時緊貼瀏海下緣，不進入選單列。
+    func testNotchPlacement() {
+        let d = m3(), gap = m3().notch!
+        XCTAssertEqual(IslandPlacement.frame(in: d, expanded: false, hasActivity: false), CGRect(x: 553, y: 792, width: 154, height: 27))
+        for expanded in [false, true] {
+            let f = IslandPlacement.frame(in: d, expanded: expanded, hasActivity: true, secondaryCount: 2)!
+            XCTAssertEqual(f.midX, gap.midX)
+            let bodyTop = f.maxY - IslandPlacement.neckHeight
+            XCTAssertGreaterThanOrEqual(bodyTop, gap.minY)
+            XCTAssertLessThan(bodyTop - gap.minY, 1)
+            XCTAssertEqual(f.height - IslandPlacement.neckHeight, expanded ? 138 : 32)
+            XCTAssertEqual(f.width, expanded ? 324 : 250)
+        }
+    }
+    // T450 鏡像方案的保留區偏左 19.5 點；膠囊須跟著實際保留區，而非螢幕中央。
+    func testOffCenterNotchIsFollowed() {
+        let gap = CGRect(x: 615, y: 780, width: 171, height: 30)
+        let d = IslandDisplay(id: 6, visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 774), notch: gap)
+        XCTAssertEqual(IslandPlacement.frame(in: d, expanded: false, hasActivity: true)?.midX, 700.5)
+    }
 }

@@ -9,6 +9,39 @@ import IslandCore
 final class IslandPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    // 位置由 IslandPlacement 決定；不讓 AppKit 把面板推離瀏海區。
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+// 進入全螢幕時，系統會讓所有一般視窗跟著 Space 平移，公開的 collectionBehavior 與視窗層級都無法避免。
+// 將面板放進本程序自建的獨立 Space 可固定在螢幕位置。此為 SkyLight 私有介面，不需關閉 SIP；
+// 任何符號不存在時不做任何事，退回一般視窗行為。Space 隨本程序的連線結束而由系統回收。
+final class FixedSpace {
+    private typealias Connection = @convention(c) () -> Int32
+    private typealias Create = @convention(c) (Int32, Int32, Int32) -> UInt64
+    private typealias SetLevel = @convention(c) (Int32, UInt64, Int32) -> Int32
+    private typealias Show = @convention(c) (Int32, CFArray) -> Int32
+    private typealias AddWindows = @convention(c) (Int32, UInt64, CFArray, Int32) -> Int32
+    private let connection: Int32
+    private let space: UInt64
+    private let addWindows: AddWindows
+    init?() {
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+              let main = dlsym(handle, "SLSMainConnectionID"), let create = dlsym(handle, "SLSSpaceCreate"),
+              let level = dlsym(handle, "SLSSpaceSetAbsoluteLevel"), let show = dlsym(handle, "SLSShowSpaces"),
+              let add = dlsym(handle, "SLSSpaceAddWindowsAndRemoveFromSpaces") else { return nil }
+        connection = unsafeBitCast(main, to: Connection.self)()
+        space = unsafeBitCast(create, to: Create.self)(connection, 1, 0)
+        guard space != 0 else { return nil }
+        addWindows = unsafeBitCast(add, to: AddWindows.self)
+        // 層級 0 與一般 Space 相同，展開的選單仍會顯示在膠囊上方，也不會蓋過鎖定畫面。
+        _ = unsafeBitCast(level, to: SetLevel.self)(connection, space, 0)
+        _ = unsafeBitCast(show, to: Show.self)(connection, [NSNumber(value: space)] as CFArray)
+    }
+    func pin(_ window: NSWindow) {
+        guard window.windowNumber > 0 else { return }
+        _ = addWindows(connection, space, [NSNumber(value: window.windowNumber)] as CFArray, 7)
+    }
 }
 
 struct IslandView: View {
@@ -16,7 +49,23 @@ struct IslandView: View {
     private var activity: Activity? { activities.first }
     private var secondaryCount: Int { max(0, activities.count - 1) }
     let expanded: Bool
+    // 閒置面板位於實體瀏海後方時不畫指示點。
+    var insideNotch = false
+    // 所在顯示器的瀏海寬度；沒有瀏海時為 nil。
+    var notchWidth: CGFloat?
+    private var attached: Bool { notchWidth != nil && !insideNotch }
     let toggle: () -> Void
+    // 展開內容合併成一段朗讀文字，與畫面顯示的項目一致。
+    private var spokenDetail: String {
+        guard let item = activity else { return "目前沒有活動" }
+        var parts: [String] = []
+        if let p = item.progress { parts.append("\(Int(p * 100))%") }
+        if expanded {
+            if !item.detail.isEmpty { parts.append(item.detail) }
+            parts += activities.dropFirst().prefix(2).map(\.title)
+        } else if secondaryCount > 0 { parts.append("另有 \(secondaryCount) 項活動") }
+        return parts.joined(separator: "，")
+    }
     private func symbol(for kind: ActivityKind?) -> String {
         switch kind {
         case .face: return "faceid"
@@ -53,21 +102,30 @@ struct IslandView: View {
             } else {
                 HStack(spacing: 5) {
                     Spacer(minLength: 0)
-                    Circle().fill(Color.white.opacity(0.24)).frame(width: 7, height: 7)
+                    if !insideNotch { Circle().fill(Color.white.opacity(0.24)).frame(width: 7, height: 7) }
                     if expanded { Text("LegacyIsland").font(.system(size: 12, weight: .medium)) }
                     Spacer(minLength: 0)
                 }
-                if expanded { Text("目前沒有活動").font(.system(size: 11)).foregroundColor(.white.opacity(0.7)) }
+                if expanded { Text("目前沒有活動").font(.system(size: 11)).foregroundColor(.white.opacity(0.7)).frame(maxWidth: .infinity, alignment: .center) }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 7)
+        .padding(.horizontal, 14 + (attached && expanded ? IslandPlacement.flareWidth : 0))
+        .padding(.vertical, expanded ? 7 : 0)
+        .padding(.top, attached ? IslandPlacement.neckHeight : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .foregroundColor(.white)
-        .background(RoundedRectangle(cornerRadius: expanded ? 22 : 18).fill(Color(red: 0.035, green: 0.035, blue: 0.045)))
-        .contentShape(RoundedRectangle(cornerRadius: expanded ? 22 : 18))
+        .background(IslandShape(notchWidth: notchWidth).fill(notchWidth == nil ? Color(red: 0.035, green: 0.035, blue: 0.045) : .black))
+        // 縮小過程中，文字不得超出外形。
+        .clipShape(IslandShape(notchWidth: notchWidth))
+        .contentShape(IslandShape(notchWidth: notchWidth))
         .onTapGesture(perform: toggle)
+        // onTapGesture 不會提供輔助使用動作，須另外宣告，VoiceOver 才能展開或收合。
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(activity?.title ?? "LegacyIsland")
+        .accessibilityValue(spokenDetail)
+        .accessibilityHint(expanded ? "收合" : "展開")
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction { toggle() }
     }
 }
 
@@ -95,6 +153,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var panel: IslandPanel!
     private var host: NSHostingView<IslandView>!
     private var status: NSStatusItem!
+    private let fixedSpace = FixedSpace()
     private var timer: Timer?
     private var battery: BatteryState?
     private var lastBatteryPoll: TimeInterval = 0
@@ -111,9 +170,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         panel = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: 110, height: 32), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
         panel.level = .statusBar; panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         host = NSHostingView(rootView: IslandView(activities: [], expanded: false, toggle: { [weak self] in self?.toggle() }))
-        panel.contentView = host
+        // 經一般 NSView 承載，避免 SwiftUI 內容的最小尺寸反過來撐高視窗。
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 110, height: 32))
+        host.frame = container.bounds; host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        panel.contentView = container
         setupMenu()
         // 外部事件僅作 UI 顯示；認證、密碼與攝影機均不在此程序處理。
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)), name: Activity.notification, object: nil, suspensionBehavior: .drop)
@@ -221,16 +284,29 @@ final class Controller: NSObject, NSApplicationDelegate {
         guard sessionActive, !hiddenByUser else { panel.orderOut(nil); return }
         let screens = NSScreen.screens
         let displays = screens.compactMap { screen in
-            displayID(screen).map { IslandDisplay(id: $0, visibleFrame: screen.visibleFrame) }
+            displayID(screen).map {
+                IslandDisplay(id: $0, visibleFrame: screen.visibleFrame,
+                              notch: IslandPlacement.notch(screen: screen.frame, safeTop: screen.safeAreaInsets.top,
+                                                           left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea))
+            }
         }
         guard let display = IslandPlacement.select(displays, preferred: lastDisplayID,
                                                     main: CGMainDisplayID()),
               let frame = IslandPlacement.frame(in: display, expanded: expanded, hasActivity: !displayed.isEmpty, secondaryCount: max(0, displayed.count - 1))
         else { panel.orderOut(nil); return }
         lastDisplayID = display.id
-        host.rootView = IslandView(activities: displayed, expanded: expanded, toggle: { [weak self] in self?.toggle() })
-        panel.setFrame(frame, display: true, animate: animate && panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
-        if !panel.isVisible { panel.orderFrontRegardless() }
+        host.rootView = IslandView(activities: displayed, expanded: expanded,
+                                   insideNotch: display.notch != nil && displayed.isEmpty && !expanded,
+                                   notchWidth: display.notch?.width, toggle: { [weak self] in self?.toggle() })
+        // 固定在自建 Space 的視窗不會執行 setFrame(animate:)，須用 animator；不需動畫時以零秒取代進行中的動畫。
+        let animated = animate && panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animated ? 0.18 : 0
+            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().setFrame(frame, display: true)
+        }
+        // 視窗重新顯示後可能回到一般 Space，因此每次顯示都重新固定。
+        if !panel.isVisible { panel.orderFrontRegardless(); fixedSpace?.pin(panel) }
     }
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate(); DistributedNotificationCenter.default().removeObserver(self)
