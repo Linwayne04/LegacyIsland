@@ -29,6 +29,7 @@ public struct IslandDisplay: Equatable {
 public enum TopCapsuleMode: Equatable {
     case idle
     case music
+    case timer
     case activity
 }
 
@@ -119,6 +120,9 @@ public enum IslandPlacement {
             case .music:
                 targetWidth = 316
                 targetHeight = 128
+            case .timer:
+                targetWidth = 316
+                targetHeight = 104
             case .activity:
                 targetWidth = 316
                 targetHeight = 108 + CGFloat(min(2, max(0, secondaryCount))) * 24
@@ -130,6 +134,8 @@ public enum IslandPlacement {
                 targetWidth = 100
             case .music:
                 targetWidth = 152
+            case .timer:
+                targetWidth = 160
             case .activity:
                 targetWidth = 210
             }

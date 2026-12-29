@@ -117,6 +117,12 @@ final class DisplayPlacementTests: XCTestCase {
         let musicExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .music, leftMenuMaxX: 500)!
         XCTAssertEqual(musicExpanded.frame, CGRect(x: 562, y: 680, width: 316, height: 128))
 
+        // 計時器收合態（160 pt）與展開態（316 × 104）。
+        let timerCompact = IslandPlacement.topCenteredLayout(in: t450, expanded: false, mode: .timer, leftMenuMaxX: 500)!
+        XCTAssertEqual(timerCompact.frame, CGRect(x: 640, y: 787, width: 160, height: 21))
+        let timerExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .timer, leftMenuMaxX: 500)!
+        XCTAssertEqual(timerExpanded.frame, CGRect(x: 562, y: 704, width: 316, height: 104))
+
         // 使用者主動展開活動時仍顯示，頂邊對齊 y = 808。
         let expanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, hasActivity: true, secondaryCount: 1, leftMenuMaxX: 690)!
         XCTAssertFalse(expanded.hiddenForLeftMenu)

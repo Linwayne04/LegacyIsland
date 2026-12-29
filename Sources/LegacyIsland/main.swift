@@ -82,6 +82,8 @@ struct IslandView: View {
     private var activity: Activity? { activities.first }
     private var secondaryCount: Int { max(0, activities.count - 1) }
     let nowPlaying: NowPlayingState?
+    let timerState: IslandTimer?
+    let timerText: String
     let privacy: PrivacyState
     let expanded: Bool
     // 閒置面板位於實體瀏海後方時不畫指示點。
@@ -93,6 +95,8 @@ struct IslandView: View {
     let onPrevious: () -> Void
     let onPlayPause: () -> Void
     let onNext: () -> Void
+    let onTimerTogglePause: () -> Void
+    let onTimerCancel: () -> Void
     // 展開內容合併成一段朗讀文字，與畫面顯示的項目一致。
     private var spokenDetail: String {
         if let item = activity {
@@ -103,6 +107,10 @@ struct IslandView: View {
                 parts += activities.dropFirst().prefix(2).map(\.title)
             } else if secondaryCount > 0 { parts.append("另有 \(secondaryCount) 項活動") }
             return parts.joined(separator: "，")
+        }
+        if let t = timerState {
+            let state = t.isPaused ? "已暫停" : "倒數中"
+            return "\(t.label) \(timerText)，\(state)"
         }
         if let np = nowPlaying {
             let state = np.isPlaying ? "播放中" : "已暫停"
@@ -231,6 +239,55 @@ struct IslandView: View {
     }
 
     @ViewBuilder
+    private func timerContent(_ timer: IslandTimer) -> some View {
+        let accent = Color.orange
+        if expanded {
+            HStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Button(action: onTimerTogglePause) {
+                        ZStack {
+                            Circle().fill(accent.opacity(0.24)).frame(width: 38, height: 38)
+                            Image(systemName: timer.isPaused ? "play.fill" : "pause.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(accent)
+                        }
+                    }.buttonStyle(.plain)
+                    Button(action: onTimerCancel) {
+                        ZStack {
+                            Circle().fill(Color.white.opacity(0.18)).frame(width: 38, height: 38)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+                    }.buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(timer.isPaused ? "\(timer.label) · 已暫停" : timer.label)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(accent.opacity(0.85))
+                    Text(timerText)
+                        .font(.system(size: 26, weight: .medium, design: .rounded).monospacedDigit())
+                        .foregroundColor(accent)
+                }
+            }
+        } else {
+            HStack(spacing: 0) {
+                Image(systemName: timer.isPaused ? "pause.circle.fill" : "timer")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(accent)
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    Text(timerText)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundColor(accent)
+                    privacyDots
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
     private var idleContent: some View {
         HStack(spacing: 6) {
             Spacer(minLength: 0)
@@ -252,8 +309,8 @@ struct IslandView: View {
     var body: some View {
         let shape = IslandShape(notchWidth: notchWidth)
         let fillColor: Color = notchWidth == nil ? Color(red: 0.035, green: 0.035, blue: 0.045) : .black
-        let isCompactMusic = !expanded && activity == nil && nowPlaying != nil
-        let baseHPad: CGFloat = expanded ? 18 : (isCompactMusic ? 7 : 12)
+        let isCompactPill = !expanded && activity == nil && (nowPlaying != nil || timerState != nil)
+        let baseHPad: CGFloat = expanded ? 18 : (isCompactPill ? 8 : 12)
         let hPad: CGFloat = baseHPad + (attached && expanded ? IslandPlacement.flareWidth : 0)
         // 使用 ZStack 讓底層外形嚴格貼合視窗邊界，避免內容較高時把背景圓角撐出視窗遭裁切。
         ZStack {
@@ -261,6 +318,8 @@ struct IslandView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if let item = activity {
                     activityContent(item)
+                } else if let timer = timerState {
+                    timerContent(timer)
                 } else if let np = nowPlaying {
                     nowPlayingContent(np)
                 } else {
@@ -280,7 +339,7 @@ struct IslandView: View {
         .onTapGesture(perform: toggle)
         // onTapGesture 不會提供輔助使用動作，須另外宣告，VoiceOver 才能展開或收合。
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(activity?.title ?? nowPlaying?.title ?? "LegacyIsland")
+        .accessibilityLabel(activity?.title ?? timerState?.label ?? nowPlaying?.title ?? "LegacyIsland")
         .accessibilityValue(spokenDetail)
         .accessibilityHint(expanded ? "收合" : "展開")
         .accessibilityAddTraits(.isButton)
@@ -309,7 +368,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var store = ActivityStore()
     private var displayed: [Activity] = []
     private var nowPlaying: NowPlayingState?
+    private var activeTimer: IslandTimer?
+    private var lastTimerText = ""
     private var privacy: PrivacyState = .inactive
+    private var lastAudio: AudioOutputSnapshot?
     private var expanded = false
     private var panel: IslandPanel!
     private var host: NSHostingView<IslandView>!
@@ -317,6 +379,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var rightCollapser: RightMenuBarCollapser!
     private let leftMenuMonitor = LeftMenuMonitor()
     private let privacyMonitor = PrivacyMonitor()
+    private let audioMonitor = SystemAudioMonitor()
     private var nowPlayingMonitor: NowPlayingMonitor!
     private let fixedSpace = FixedSpace()
     private var timer: Timer?
@@ -344,12 +407,16 @@ final class Controller: NSObject, NSApplicationDelegate {
         host = NSHostingView(rootView: IslandView(
             activities: [],
             nowPlaying: nil,
+            timerState: nil,
+            timerText: "",
             privacy: .inactive,
             expanded: false,
             toggle: { [weak self] in self?.toggle() },
             onPrevious: { [weak self] in self?.nowPlayingMonitor?.previousTrack() },
             onPlayPause: { [weak self] in self?.nowPlayingMonitor?.togglePlayPause() },
-            onNext: { [weak self] in self?.nowPlayingMonitor?.nextTrack() }
+            onNext: { [weak self] in self?.nowPlayingMonitor?.nextTrack() },
+            onTimerTogglePause: { [weak self] in self?.toggleTimerPause() },
+            onTimerCancel: { [weak self] in self?.cancelTimer() }
         ))
         // 經一般 NSView 承載，避免 SwiftUI 內容的最小尺寸反過來撐高視窗，且關閉多餘裁切避免動畫時削去圓角。
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
@@ -366,6 +433,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.render(animate: true)
         }
         privacy = privacyMonitor.read()
+        lastAudio = audioMonitor.read()
         // 外部事件僅作 UI 顯示；認證、密碼與攝影機均不在此程序處理。
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)), name: Activity.notification, object: nil, suspensionBehavior: .drop)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveFace(_:)), name: FaceEvent.notification, object: nil, suspensionBehavior: .drop)
@@ -394,6 +462,19 @@ final class Controller: NSObject, NSApplicationDelegate {
         add("收合／展開右側狀態圖示", #selector(toggleRightCollapse))
         add("檢查左側選單避讓權限（輔助使用）", #selector(requestAccessibilityPermission))
         add("重新定位至主要顯示器", #selector(moveToMainDisplay))
+        menu.addItem(.separator())
+        let timerMenu = NSMenu()
+        func addTimer(_ title: String, _ action: Selector) { let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; timerMenu.addItem(item) }
+        addTimer("1 分鐘", #selector(startTimer1m))
+        addTimer("5 分鐘", #selector(startTimer5m))
+        addTimer("15 分鐘", #selector(startTimer15m))
+        addTimer("25 分鐘（番茄鐘）", #selector(startTimer25m))
+        timerMenu.addItem(.separator())
+        addTimer("暫停／繼續計時", #selector(toggleTimerPause))
+        addTimer("取消計時器", #selector(cancelTimer))
+        let timerRoot = NSMenuItem(title: "倒數計時器", action: nil, keyEquivalent: "")
+        timerRoot.submenu = timerMenu
+        menu.addItem(timerRoot)
         menu.addItem(.separator())
         add("示範：人臉掃描（模擬）", #selector(demoFace))
         add("示範：AI 任務（模擬）", #selector(demoAgent))
@@ -443,11 +524,41 @@ final class Controller: NSObject, NSApplicationDelegate {
             render(animate: false)
         }
         updateDisplay()
+        // 更新倒數計時器並於結束時播放提示音。
+        if let t = activeTimer {
+            if t.isFinished(now: now) {
+                activeTimer = nil
+                lastTimerText = ""
+                expanded = false
+                NSSound.beep()
+                submit(Activity(id: "timer-done", kind: .system, title: "\(t.label)完成", detail: "倒數計時已結束", ttl: 6))
+                render(animate: true)
+            } else {
+                let text = t.formattedRemaining(now: now)
+                if text != lastTimerText {
+                    lastTimerText = text
+                    render(animate: false)
+                }
+            }
+        }
         // 監測攝影機／麥克風使用狀態，即時更新隱私指示燈。
         let nextPrivacy = privacyMonitor.read()
         if nextPrivacy != privacy {
             privacy = nextPrivacy
             render(animate: false)
+        }
+        // 監測 macOS 原生音訊輸出切換（藍牙耳機連線）、靜音與音量變化。
+        if let audio = audioMonitor.read() {
+            if let prev = lastAudio {
+                if audio.deviceID != prev.deviceID && audio.isBluetooth {
+                    submit(Activity(id: "bt-audio", kind: .system, title: audio.deviceName, detail: "藍牙音訊已連線", ttl: 4))
+                } else if audio.isMuted != prev.isMuted {
+                    submit(Activity(id: "audio-mute", kind: .system, title: audio.isMuted ? "已靜音" : "取消靜音", detail: audio.deviceName, ttl: 2.5))
+                } else if let v = audio.volume, let pv = prev.volume, abs(v - pv) >= 0.02 {
+                    submit(Activity(id: "audio-vol", kind: .system, title: "音量", detail: audio.deviceName, progress: Double(v), ttl: 2.2))
+                }
+            }
+            lastAudio = audio
         }
         // 定期檢查前景 App 左側選單寬度是否改變（例如切換視窗或文件導致選單增減）。
         if topMenuBarMode, let screen = NSScreen.main {
@@ -457,7 +568,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 render(animate: true)
             }
         }
-        if now - lastBatteryPoll >= 15 {
+        if now - lastBatteryPoll >= 5 {
             lastBatteryPoll = now
             let next = BatteryState.read()
             if let next = next, let old = battery, old.ac != next.ac || (next.percent <= 20 && old.percent > 20) { show(next) }
@@ -473,6 +584,29 @@ final class Controller: NSObject, NSApplicationDelegate {
     @objc private func demoFace() { submit(Activity(id: "demo-face", kind: .face, title: "人臉辨識（模擬）", detail: "RecognizeMe 介面事件示範，無認證功能", progress: 0.65, ttl: 8)) }
     @objc private func demoAgent() { submit(Activity(id: "demo-agent", kind: .agent, title: "Codex 建置（模擬）", detail: "正在執行測試", progress: 0.68, ttl: 20)) }
     @objc private func demoMusic() { submit(Activity(id: "demo-music", kind: .music, title: "音樂播放（模擬）", detail: "媒體資訊介面預覽", ttl: 20)) }
+    private func startTimer(label: String, minutes: Int) {
+        let t = IslandTimer(label: label, duration: TimeInterval(minutes * 60), now: now)
+        activeTimer = t
+        lastTimerText = t.formattedRemaining(now: now)
+        render(animate: true)
+    }
+    @objc private func startTimer1m() { startTimer(label: "計時器", minutes: 1) }
+    @objc private func startTimer5m() { startTimer(label: "計時器", minutes: 5) }
+    @objc private func startTimer15m() { startTimer(label: "計時器", minutes: 15) }
+    @objc private func startTimer25m() { startTimer(label: "番茄鐘", minutes: 25) }
+    @objc private func toggleTimerPause() {
+        guard activeTimer != nil else { return }
+        activeTimer?.togglePause(now: now)
+        lastTimerText = activeTimer?.formattedRemaining(now: now) ?? ""
+        render(animate: false)
+    }
+    @objc private func cancelTimer() {
+        guard activeTimer != nil else { return }
+        activeTimer = nil
+        lastTimerText = ""
+        expanded = false
+        render(animate: true)
+    }
     @objc private func clearActivities() { store.clear(); updateDisplay() }
     @objc private func toggle() { expanded.toggle(); render(animate: true) }
     @objc private func toggleVisibility() { hiddenByUser.toggle(); render(animate: false) }
@@ -518,8 +652,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                                                     main: CGMainDisplayID())
         else { panel.orderOut(nil); return }
 
-        let hasLiveContent = !displayed.isEmpty || nowPlaying != nil
-        let capsuleMode: TopCapsuleMode = !displayed.isEmpty ? .activity : (nowPlaying != nil ? .music : .idle)
+        let hasLiveContent = !displayed.isEmpty || activeTimer != nil || nowPlaying != nil
+        let capsuleMode: TopCapsuleMode = !displayed.isEmpty ? .activity : (activeTimer != nil ? .timer : (nowPlaying != nil ? .music : .idle))
         let targetFrame: CGRect
         if display.notch == nil && topMenuBarMode {
             let leftMax = leftMenuMonitor.frontmostMenuMaxX(in: display.screenFrame)
@@ -547,9 +681,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         let frame = targetFrame
         lastDisplayID = display.id
+        let currentTimerText = activeTimer?.formattedRemaining(now: now) ?? ""
+        lastTimerText = currentTimerText
         host.rootView = IslandView(
             activities: displayed,
             nowPlaying: nowPlaying,
+            timerState: activeTimer,
+            timerText: currentTimerText,
             privacy: privacy,
             expanded: expanded,
             insideNotch: display.notch != nil && !hasLiveContent && !expanded,
@@ -557,7 +695,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             toggle: { [weak self] in self?.toggle() },
             onPrevious: { [weak self] in self?.nowPlayingMonitor?.previousTrack() },
             onPlayPause: { [weak self] in self?.nowPlayingMonitor?.togglePlayPause() },
-            onNext: { [weak self] in self?.nowPlayingMonitor?.nextTrack() }
+            onNext: { [weak self] in self?.nowPlayingMonitor?.nextTrack() },
+            onTimerTogglePause: { [weak self] in self?.toggleTimerPause() },
+            onTimerCancel: { [weak self] in self?.cancelTimer() }
         )
         // 固定在自建 Space 的視窗不會執行 setFrame(animate:)，須用 animator；不需動畫時以零秒取代進行中的動畫。
         let animated = animate && panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion

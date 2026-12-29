@@ -19,7 +19,7 @@ cp "$BIN/islandctl" "$APP/Contents/Resources/islandctl"
 plutil -lint "$APP/Contents/Info.plist"
 # 檢查架構和 Mach-O 最低系統版本，避免產出只支援新版 macOS 的版本。
 for executable in "$APP/Contents/MacOS/LegacyIsland" "$APP/Contents/Resources/islandctl"; do
-  lipo -verify_arch "$ARCH" "$executable"
+  lipo "$executable" -verify_arch "$ARCH"
   vtool -show-build "$executable" | tee "$OUT/$(basename "$executable").macho.txt"
   vtool -show-build "$executable" | awk '/minos/ { if ($2 != "12.0" && $2 != "12.0.0") exit 1; found=1 } END { if (!found) exit 1 }'
 done
@@ -32,6 +32,13 @@ trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/LegacyIsland.app"
 ln -s /Applications "$STAGE/Applications"
 DMG="$OUT/LegacyIsland-0.8.0-alpha10-$ARCH.dmg"
-hdiutil create -ov -volname LegacyIsland -srcfolder "$STAGE" -format UDZO "$DMG"
+# GitHub Actions macOS runner 偶發 hdiutil 資源忙碌，加入輕量重試提高 CI 穩定性。
+for attempt in 1 2 3; do
+  if hdiutil create -ov -volname LegacyIsland -srcfolder "$STAGE" -format UDZO "$DMG"; then
+    break
+  fi
+  [ "$attempt" -lt 3 ] || exit 1
+  sleep 2
+done
 (cd "$OUT" && shasum -a 256 "$(basename "$DMG")" > SHA256SUMS.txt)
 echo "Built: $DMG"
