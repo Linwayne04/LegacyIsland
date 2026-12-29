@@ -370,6 +370,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var nowPlaying: NowPlayingState?
     private var activeTimer: IslandTimer?
     private var lastTimerText = ""
+    private var alarmSound: NSSound?
+    private var lastMediaPoll: TimeInterval = 0
     private var privacy: PrivacyState = .inactive
     private var lastAudio: AudioOutputSnapshot?
     private var expanded = false
@@ -524,14 +526,21 @@ final class Controller: NSObject, NSApplicationDelegate {
             render(animate: false)
         }
         updateDisplay()
-        // 更新倒數計時器並於結束時播放提示音。
+        // 播放中或缺少封面時定期刷新 MediaRemote，同步播放進度與延遲載入的封面。
+        if now - lastMediaPoll >= 2 {
+            lastMediaPoll = now
+            if let np = nowPlaying, np.isPlaying || np.artworkData == nil {
+                nowPlayingMonitor?.refresh()
+            }
+        }
+        // 更新倒數計時器並於結束時播放 macOS 原生 Radar 計時器鬧鈴（點擊靈動島或 12 秒後自動停止）。
         if let t = activeTimer {
             if t.isFinished(now: now) {
                 activeTimer = nil
                 lastTimerText = ""
                 expanded = false
-                NSSound.beep()
-                submit(Activity(id: "timer-done", kind: .system, title: "\(t.label)完成", detail: "倒數計時已結束", ttl: 6))
+                playTimerAlarm()
+                submit(Activity(id: "timer-done", kind: .system, title: "\(t.label)完成", detail: "點擊靈動島停止響鈴", ttl: 12))
                 render(animate: true)
             } else {
                 let text = t.formattedRemaining(now: now)
@@ -584,7 +593,34 @@ final class Controller: NSObject, NSApplicationDelegate {
     @objc private func demoFace() { submit(Activity(id: "demo-face", kind: .face, title: "人臉辨識（模擬）", detail: "RecognizeMe 介面事件示範，無認證功能", progress: 0.65, ttl: 8)) }
     @objc private func demoAgent() { submit(Activity(id: "demo-agent", kind: .agent, title: "Codex 建置（模擬）", detail: "正在執行測試", progress: 0.68, ttl: 20)) }
     @objc private func demoMusic() { submit(Activity(id: "demo-music", kind: .music, title: "音樂播放（模擬）", detail: "媒體資訊介面預覽", ttl: 20)) }
+    private func playTimerAlarm() {
+        stopTimerAlarm()
+        // 優先使用 Apple 內建計時器預設鈴聲（Radar.m4r），其次回退 Beacon / Glass / beep。
+        let candidates = [
+            "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Radar.m4r",
+            "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Beacon.m4r",
+            "/System/Library/Sounds/Glass.aiff"
+        ]
+        for path in candidates {
+            if FileManager.default.fileExists(atPath: path),
+               let sound = NSSound(contentsOfFile: path, byReference: true) {
+                sound.loops = true
+                sound.play()
+                alarmSound = sound
+                DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+                    self?.stopTimerAlarm()
+                }
+                return
+            }
+        }
+        NSSound.beep()
+    }
+    private func stopTimerAlarm() {
+        alarmSound?.stop()
+        alarmSound = nil
+    }
     private func startTimer(label: String, minutes: Int) {
+        stopTimerAlarm()
         let t = IslandTimer(label: label, duration: TimeInterval(minutes * 60), now: now)
         activeTimer = t
         lastTimerText = t.formattedRemaining(now: now)
@@ -601,14 +637,24 @@ final class Controller: NSObject, NSApplicationDelegate {
         render(animate: false)
     }
     @objc private func cancelTimer() {
+        stopTimerAlarm()
         guard activeTimer != nil else { return }
         activeTimer = nil
         lastTimerText = ""
         expanded = false
         render(animate: true)
     }
-    @objc private func clearActivities() { store.clear(); updateDisplay() }
-    @objc private func toggle() { expanded.toggle(); render(animate: true) }
+    @objc private func clearActivities() { stopTimerAlarm(); store.clear(); updateDisplay() }
+    @objc private func toggle() {
+        if alarmSound != nil {
+            stopTimerAlarm()
+            store.remove("timer-done")
+            updateDisplay()
+            return
+        }
+        expanded.toggle()
+        render(animate: true)
+    }
     @objc private func toggleVisibility() { hiddenByUser.toggle(); render(animate: false) }
     @objc private func toggleTopMenuBarMode() { topMenuBarMode.toggle(); render(animate: true) }
     @objc private func toggleRightCollapse() { rightCollapser?.toggle() }
@@ -710,6 +756,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if !panel.isVisible { panel.orderFrontRegardless(); fixedSpace?.pin(panel) }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        stopTimerAlarm()
         timer?.invalidate(); DistributedNotificationCenter.default().removeObserver(self)
         NotificationCenter.default.removeObserver(self); NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
