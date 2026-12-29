@@ -49,16 +49,19 @@ final class LeftMenuMonitor {
     }
 }
 
-// 右側狀態列圖示收合器（Hidden Bar / Ice 原理）：
+// 右側狀態列圖示收合器（Hidden Bar / Ice 原理，並借鏡 ControlCenter 自動重收合機制）：
 // 透過一組「展開／收合按鈕」與「可伸長分隔項」，把使用者拖到分隔項左側的不常用圖示推離可視區域，
-// 避免右側狀態圖示撞進中央膠囊。無需關閉 SIP，也不修改系統行程。
+// 避免右側狀態圖示撞進中央膠囊。展開檢視後可於 8 秒後自動重新收合。
 final class RightMenuBarCollapser: NSObject {
     private static let collapsedKey = "LegacyIsland.RightMenuBarCollapsed"
     private let toggleItem: NSStatusItem
     private let spacerItem: NSStatusItem
+    private var recollapseWorkItem: DispatchWorkItem?
+    var autoRecollapseEnabled: Bool
     private(set) var isCollapsed: Bool
 
-    override init() {
+    init(autoRecollapseEnabled: Bool = true) {
+        self.autoRecollapseEnabled = autoRecollapseEnabled
         isCollapsed = UserDefaults.standard.bool(forKey: Self.collapsedKey)
         // 先建立按鈕（靠右），再建立分隔項（靠左）；使用者可按住 Command 將圖示拖至分隔線左側。
         toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -85,6 +88,7 @@ final class RightMenuBarCollapser: NSObject {
         isCollapsed.toggle()
         UserDefaults.standard.set(isCollapsed, forKey: Self.collapsedKey)
         applyState()
+        scheduleAutoRecollapseIfNeeded()
     }
 
     func setCollapsed(_ collapsed: Bool) {
@@ -92,6 +96,23 @@ final class RightMenuBarCollapser: NSObject {
         isCollapsed = collapsed
         UserDefaults.standard.set(isCollapsed, forKey: Self.collapsedKey)
         applyState()
+        scheduleAutoRecollapseIfNeeded()
+    }
+
+    func cancelAutoRecollapse() {
+        recollapseWorkItem?.cancel()
+        recollapseWorkItem = nil
+    }
+
+    private func scheduleAutoRecollapseIfNeeded() {
+        cancelAutoRecollapse()
+        guard autoRecollapseEnabled && !isCollapsed else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.autoRecollapseEnabled, !self.isCollapsed else { return }
+            self.setCollapsed(true)
+        }
+        recollapseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
     }
 
     private func applyState() {

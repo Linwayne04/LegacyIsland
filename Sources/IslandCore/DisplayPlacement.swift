@@ -30,6 +30,8 @@ public enum TopCapsuleMode: Equatable {
     case idle
     case music
     case timer
+    case splitMusicTimer
+    case shelf
     case activity
 }
 
@@ -123,6 +125,14 @@ public enum IslandPlacement {
             case .timer:
                 targetWidth = 316
                 targetHeight = 104
+            case .splitMusicTimer:
+                // 雙活動展開堆疊（借鏡 ControlCenter LiveActivityModuleStackView）：同時顯示音樂控制與倒數計時。
+                targetWidth = 324
+                targetHeight = 176
+            case .shelf:
+                // 檔案暫存托盤展開卡片。
+                targetWidth = 340
+                targetHeight = 152
             case .activity:
                 targetWidth = 316
                 targetHeight = 108 + CGFloat(min(2, max(0, secondaryCount))) * 24
@@ -136,6 +146,11 @@ public enum IslandPlacement {
                 targetWidth = 152
             case .timer:
                 targetWidth = 160
+            case .splitMusicTimer:
+                // 雙活動收合態：左側音樂膠囊 + 6 pt 間距 + 右側圓形計時氣泡（對照 iPhone 0:52）。
+                targetWidth = 186
+            case .shelf:
+                targetWidth = 164
             case .activity:
                 targetWidth = 210
             }

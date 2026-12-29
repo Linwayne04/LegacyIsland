@@ -123,6 +123,14 @@ final class DisplayPlacementTests: XCTestCase {
         let timerExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .timer, leftMenuMaxX: 500)!
         XCTAssertEqual(timerExpanded.frame, CGRect(x: 562, y: 704, width: 316, height: 104))
 
+        // 雙活動分離氣泡（186 pt）與堆疊展開（324 × 176）；檔案暫存托盤（164 pt / 340 × 152）。
+        let splitCompact = IslandPlacement.topCenteredLayout(in: t450, expanded: false, mode: .splitMusicTimer, leftMenuMaxX: 500)!
+        XCTAssertEqual(splitCompact.frame, CGRect(x: 627, y: 787, width: 186, height: 21))
+        let splitExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .splitMusicTimer, leftMenuMaxX: 500)!
+        XCTAssertEqual(splitExpanded.frame, CGRect(x: 558, y: 632, width: 324, height: 176))
+        let shelfExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .shelf, leftMenuMaxX: 500)!
+        XCTAssertEqual(shelfExpanded.frame, CGRect(x: 550, y: 656, width: 340, height: 152))
+
         // 使用者主動展開活動時仍顯示，頂邊對齊 y = 808。
         let expanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, hasActivity: true, secondaryCount: 1, leftMenuMaxX: 690)!
         XCTAssertFalse(expanded.hiddenForLeftMenu)
