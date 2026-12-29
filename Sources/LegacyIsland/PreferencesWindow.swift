@@ -2,27 +2,31 @@
 import AppKit
 import SwiftUI
 
-// 原生 macOS 偏好設定視窗：集中調整外觀避讓、系統原生提示、計時器鈴聲試聽與登入自啟。
+// 原生 macOS 偏好設定視窗：集中調整外觀避讓、系統原生提示、人臉辨識接入、計時器試聽與登入自啟。
 final class PreferencesWindowController: NSWindowController {
     init(
         settings: IslandSettings,
         launchManager: LaunchAtLoginManager,
+        recognizeMe: RecognizeMeController,
         hasAccessibilityPermission: @escaping () -> Bool,
         onRequestAccessibility: @escaping () -> Void,
-        onPreviewAlarmTone: @escaping (AlarmTone) -> Void
+        onPreviewAlarmTone: @escaping (AlarmTone) -> Void,
+        onPreviewFaceID: @escaping () -> Void
     ) {
         let view = PreferencesView(
             settings: settings,
             launchManager: launchManager,
+            recognizeMe: recognizeMe,
             hasAccessibilityPermission: hasAccessibilityPermission,
             onRequestAccessibility: onRequestAccessibility,
-            onPreviewAlarmTone: onPreviewAlarmTone
+            onPreviewAlarmTone: onPreviewAlarmTone,
+            onPreviewFaceID: onPreviewFaceID
         )
         let host = NSHostingController(rootView: view)
         let win = NSWindow(contentViewController: host)
         win.title = "LegacyIsland 偏好設定"
         win.styleMask = [.titled, .closable, .miniaturizable]
-        win.setContentSize(NSSize(width: 460, height: 500))
+        win.setContentSize(NSSize(width: 480, height: 580))
         win.isReleasedWhenClosed = false
         win.center()
         super.init(window: win)
@@ -42,17 +46,23 @@ final class PreferencesWindowController: NSWindowController {
 private struct PreferencesView: View {
     @ObservedObject var settings: IslandSettings
     let launchManager: LaunchAtLoginManager
+    let recognizeMe: RecognizeMeController
     let hasAccessibilityPermission: () -> Bool
     let onRequestAccessibility: () -> Void
     let onPreviewAlarmTone: (AlarmTone) -> Void
+    let onPreviewFaceID: () -> Void
 
     @State private var launchAtLogin: Bool = false
     @State private var axTrusted: Bool = false
+    @State private var rmInstalled: Bool = false
+    @State private var rmRunning: Bool = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 layoutSection
+                Divider()
+                faceIDSection
                 Divider()
                 alertsSection
                 Divider()
@@ -62,11 +72,15 @@ private struct PreferencesView: View {
             }
             .padding(20)
         }
-        .frame(width: 460, height: 500)
-        .onAppear {
-            launchAtLogin = launchManager.isEnabled
-            axTrusted = hasAccessibilityPermission()
-        }
+        .frame(width: 480, height: 580)
+        .onAppear { refreshStatuses() }
+    }
+
+    private func refreshStatuses() {
+        launchAtLogin = launchManager.isEnabled
+        axTrusted = hasAccessibilityPermission()
+        rmInstalled = recognizeMe.isInstalled
+        rmRunning = recognizeMe.isRunning
     }
 
     private var layoutSection: some View {
@@ -93,6 +107,43 @@ private struct PreferencesView: View {
                 Button(axTrusted ? "重新檢查" : "前往授權") {
                     if !axTrusted { onRequestAccessibility() }
                     axTrusted = hasAccessibilityPermission()
+                }
+            }
+        }
+    }
+
+    private var faceIDSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("人臉辨識接入（RecognizeMe）").font(.headline)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(rmRunning ? Color.green : (rmInstalled ? Color.orange : Color.red))
+                    .frame(width: 8, height: 8)
+                Text(rmRunning ? "RecognizeMe 背景服務執行中" : (rmInstalled ? "RecognizeMe 已安裝（未啟動）" : "未偵測到 RecognizeMe.app"))
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button("重新整理") { refreshStatuses() }
+            }
+            HStack(spacing: 8) {
+                Button("開啟設定／註冊人臉") {
+                    _ = recognizeMe.openSetup()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { refreshStatuses() }
+                }
+                .disabled(!rmInstalled)
+
+                Button(rmRunning ? "停止背景服務" : "啟動背景服務") {
+                    if rmRunning {
+                        recognizeMe.stopAgent()
+                    } else {
+                        _ = recognizeMe.startBackgroundAgent()
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { refreshStatuses() }
+                }
+                .disabled(!rmInstalled)
+
+                Button("預覽靈動島 Face ID") {
+                    onPreviewFaceID()
                 }
             }
         }

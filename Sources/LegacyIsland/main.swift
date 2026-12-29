@@ -63,11 +63,15 @@ struct BatteryState: Equatable {
 final class Controller: NSObject, NSApplicationDelegate {
     private let settings = IslandSettings()
     private let launchManager = LaunchAtLoginManager()
+    private let recognizeMe = RecognizeMeController()
     private var preferencesController: PreferencesWindowController?
     private var store = ActivityStore()
     private var shelf = FileShelfStore()
     private var batteryTracker = BatteryAlertTracker()
     private var displayed: [Activity] = []
+    private var activeFaceEvent: FaceEvent?
+    private var activeFaceExpiry: TimeInterval = 0
+    private var autoExpandedForFace = false
     private var nowPlaying: NowPlayingState?
     private var activeTimer: IslandTimer?
     private var lastTimerText = ""
@@ -229,6 +233,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.isDragHovered = self.isDragHovered
             self.viewModel.privacy = self.privacy
             self.viewModel.isScreenRecording = self.isScreenRecording
+            self.viewModel.faceEvent = self.activeFaceEvent
             self.viewModel.expanded = self.expanded
             self.viewModel.insideNotch = insideNotch
             self.viewModel.notchWidth = notchWidth
@@ -273,6 +278,17 @@ final class Controller: NSObject, NSApplicationDelegate {
         let timerRoot = NSMenuItem(title: "倒數計時器", action: nil, keyEquivalent: "")
         timerRoot.submenu = timerMenu
         menu.addItem(timerRoot)
+
+        let faceMenu = NSMenu()
+        add("開啟 RecognizeMe 設定／註冊人臉", #selector(openRecognizeMeSetup), to: faceMenu)
+        add("新增備用外貌", #selector(openRecognizeMeAlternate), to: faceMenu)
+        add("背景啟動 RecognizeMe 服務", #selector(startRecognizeMeAgent), to: faceMenu)
+        add("停止 RecognizeMe 服務", #selector(stopRecognizeMeAgent), to: faceMenu)
+        faceMenu.addItem(.separator())
+        add("預覽靈動島 Face ID 動效", #selector(previewFaceID), to: faceMenu)
+        let faceRoot = NSMenuItem(title: "人臉辨識（RecognizeMe）", action: nil, keyEquivalent: "")
+        faceRoot.submenu = faceMenu
+        menu.addItem(faceRoot)
 
         let settingsMenu = NSMenu()
         let prefsItem = NSMenuItem(title: "開啟偏好設定視窗…", action: #selector(openPreferences), keyEquivalent: ",")
@@ -320,6 +336,15 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func submit(_ a: Activity) {
         guard sessionActive, store.submit(a, now: now) else { return }
         updateDisplay()
+        if activeFaceEvent != nil && now >= activeFaceExpiry {
+            activeFaceEvent = nil
+            activeFaceExpiry = 0
+            if autoExpandedForFace {
+                expanded = false
+                autoExpandedForFace = false
+            }
+            render(animate: true)
+        }
     }
     @objc private func receive(_ note: Notification) {
         guard let payload = note.userInfo?["json"] as? String, payload.utf8.count <= 4096,
@@ -330,8 +355,29 @@ final class Controller: NSObject, NSApplicationDelegate {
         guard sessionActive, let payload = note.userInfo?["json"] as? String,
               payload.utf8.count <= 512,
               let event = try? JSONDecoder().decode(FaceEvent.self, from: Data(payload.utf8)), event.isValid else { return }
-        if event.phase == .stopped { store.remove("face:external"); updateDisplay(); return }
-        if let activity = event.activity { submit(activity) }
+        handleFaceEvent(event)
+    }
+    private func handleFaceEvent(_ event: FaceEvent) {
+        if event.phase == .stopped {
+            activeFaceEvent = nil
+            activeFaceExpiry = 0
+            if autoExpandedForFace {
+                expanded = false
+                autoExpandedForFace = false
+            }
+            store.remove("face:external")
+            updateDisplay()
+            render(animate: true)
+            return
+        }
+        activeFaceEvent = event
+        let ttl: TimeInterval = (event.phase == .candidate || event.phase == .rejected || event.phase == .timeout || event.phase == .error) ? 2.4 : 6.0
+        activeFaceExpiry = now + ttl
+        if !expanded {
+            expanded = true
+            autoExpandedForFace = true
+        }
+        render(animate: true)
     }
     @objc private func receiveResearch(_ note: Notification) {
         guard sessionActive, let payload = note.userInfo?["json"] as? String,
@@ -390,6 +436,15 @@ final class Controller: NSObject, NSApplicationDelegate {
             render(animate: false)
         }
         updateDisplay()
+        if activeFaceEvent != nil && now >= activeFaceExpiry {
+            activeFaceEvent = nil
+            activeFaceExpiry = 0
+            if autoExpandedForFace {
+                expanded = false
+                autoExpandedForFace = false
+            }
+            render(animate: true)
+        }
         if now - lastMediaPoll >= 2 {
             lastMediaPoll = now
             if let np = nowPlaying, np.isPlaying || np.artworkData == nil {
@@ -558,14 +613,42 @@ final class Controller: NSObject, NSApplicationDelegate {
         lastTimerText = t.formattedRemaining(now: now)
         render(animate: true)
     }
+    @objc private func openRecognizeMeSetup() {
+        if !recognizeMe.openSetup() {
+            submit(Activity(id: "rm-missing", kind: .face, title: "未找到 RecognizeMe.app", detail: "請確認已安裝至 /Applications/RecognizeMe.app", ttl: 4))
+        }
+    }
+    @objc private func openRecognizeMeAlternate() {
+        if !recognizeMe.openAddAlternate() {
+            submit(Activity(id: "rm-missing", kind: .face, title: "未找到 RecognizeMe.app", detail: "請確認已安裝至 /Applications/RecognizeMe.app", ttl: 4))
+        }
+    }
+    @objc private func startRecognizeMeAgent() {
+        if recognizeMe.startBackgroundAgent() {
+            submit(Activity(id: "rm-agent", kind: .face, title: "RecognizeMe 已啟動", detail: "背景人臉辨識服務執行中", ttl: 3))
+        } else {
+            submit(Activity(id: "rm-missing", kind: .face, title: "未找到 RecognizeMe.app", detail: "請確認已安裝至 /Applications/RecognizeMe.app", ttl: 4))
+        }
+    }
+    @objc private func stopRecognizeMeAgent() {
+        recognizeMe.stopAgent()
+        submit(Activity(id: "rm-agent", kind: .face, title: "RecognizeMe 已停止", detail: "背景服務已關閉", ttl: 2.5))
+    }
+    @objc private func previewFaceID() {
+        recognizeMe.runPreviewSequence { [weak self] event in
+            self?.handleFaceEvent(event)
+        }
+    }
     @objc private func openPreferences() {
         if preferencesController == nil {
             preferencesController = PreferencesWindowController(
                 settings: settings,
                 launchManager: launchManager,
+                recognizeMe: recognizeMe,
                 hasAccessibilityPermission: { [weak self] in self?.leftMenuMonitor.hasPermission ?? false },
                 onRequestAccessibility: { [weak self] in self?.requestAccessibilityPermission() },
-                onPreviewAlarmTone: { [weak self] tone in self?.previewAlarmTone(tone) }
+                onPreviewAlarmTone: { [weak self] tone in self?.previewAlarmTone(tone) },
+                onPreviewFaceID: { [weak self] in self?.previewFaceID() }
             )
         }
         preferencesController?.show()
@@ -614,13 +697,39 @@ final class Controller: NSObject, NSApplicationDelegate {
         showShelf = false
         expanded = false
         updateDisplay()
+        if activeFaceEvent != nil && now >= activeFaceExpiry {
+            activeFaceEvent = nil
+            activeFaceExpiry = 0
+            if autoExpandedForFace {
+                expanded = false
+                autoExpandedForFace = false
+            }
+            render(animate: true)
+        }
         render(animate: true)
     }
     @objc private func toggle() {
+        if activeFaceEvent != nil {
+            activeFaceEvent = nil
+            activeFaceExpiry = 0
+            autoExpandedForFace = false
+            expanded = false
+            render(animate: true)
+            return
+        }
         if alarmSound != nil {
             stopTimerAlarm()
             store.remove("timer-done")
             updateDisplay()
+        if activeFaceEvent != nil && now >= activeFaceExpiry {
+            activeFaceEvent = nil
+            activeFaceExpiry = 0
+            if autoExpandedForFace {
+                expanded = false
+                autoExpandedForFace = false
+            }
+            render(animate: true)
+        }
             return
         }
         if showShelf {
@@ -684,6 +793,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private func resolveCapsuleMode() -> TopCapsuleMode {
+        if activeFaceEvent != nil { return .face }
         if showShelf || isDragHovered { return .shelf }
         if !displayed.isEmpty { return .activity }
         if activeTimer != nil && nowPlaying != nil { return .splitMusicTimer }

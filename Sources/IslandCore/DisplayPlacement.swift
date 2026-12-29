@@ -32,6 +32,7 @@ public enum TopCapsuleMode: Equatable {
     case timer
     case splitMusicTimer
     case shelf
+    case face
     case activity
 }
 
@@ -133,6 +134,10 @@ public enum IslandPlacement {
                 // 檔案暫存托盤展開卡片。
                 targetWidth = 340
                 targetHeight = 152
+            case .face:
+                // iPhone Face ID 風格圓角方形掃描卡片。
+                targetWidth = 172
+                targetHeight = 156
             case .activity:
                 targetWidth = 316
                 targetHeight = 108 + CGFloat(min(2, max(0, secondaryCount))) * 24
@@ -151,6 +156,8 @@ public enum IslandPlacement {
                 targetWidth = 186
             case .shelf:
                 targetWidth = 164
+            case .face:
+                targetWidth = 156
             case .activity:
                 targetWidth = 210
             }

@@ -16,6 +16,7 @@ final class IslandViewModel: ObservableObject {
     @Published var isDragHovered: Bool = false
     @Published var privacy: PrivacyState = .inactive
     @Published var isScreenRecording: Bool = false
+    @Published var faceEvent: FaceEvent? = nil
     @Published var expanded: Bool = false
     @Published var insideNotch: Bool = false
     @Published var notchWidth: CGFloat? = nil
@@ -190,6 +191,148 @@ struct PrivacyDotsView: View {
     }
 }
 
+// iPhone Face ID 風格靈動島控件（支援旋轉掃描環、註冊圓弧進度、綠勾回彈與失敗微震動）。
+private struct FaceIDWidgetView: View {
+    let event: FaceEvent
+    let expanded: Bool
+    let privacy: PrivacyState
+    let isScreenRecording: Bool
+
+    @State private var spin = false
+    @State private var checkScale: CGFloat = 0.5
+    @State private var shakeOffset: CGFloat = 0
+
+    private var accentColor: Color {
+        switch event.phase {
+        case .preparing, .scanning: return .cyan
+        case .enrolling: return Color(red: 0.28, green: 0.86, blue: 0.68)
+        case .candidate: return .green
+        case .rejected, .timeout, .error: return .red
+        case .stopped: return .white
+        }
+    }
+
+    private var titleText: String {
+        switch event.phase {
+        case .preparing: return "準備攝影機"
+        case .enrolling:
+            if let p = event.progress { return "註冊人臉 \(Int(p * 100))%" }
+            return "註冊人臉"
+        case .scanning: return "正在辨識人臉"
+        case .candidate: return "辨識通過"
+        case .rejected: return "未通過辨識"
+        case .timeout: return "辨識逾時"
+        case .error: return "辨識服務異常"
+        case .stopped: return ""
+        }
+    }
+
+    private var glyphName: String {
+        switch event.phase {
+        case .candidate: return "checkmark"
+        case .rejected, .timeout: return "xmark"
+        case .error: return "exclamationmark.triangle.fill"
+        default: return "faceid"
+        }
+    }
+
+    var body: some View {
+        let reduce = IslandMotion.reduceMotion
+        if expanded {
+            VStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .stroke(accentColor.opacity(0.22), lineWidth: 3.5)
+                        .frame(width: 66, height: 66)
+
+                    if event.phase == .enrolling, let p = event.progress {
+                        Circle()
+                            .trim(from: 0, to: CGFloat(min(1, max(0.04, p))))
+                            .stroke(accentColor, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 66, height: 66)
+                            .animation(IslandMotion.content, value: p)
+                    } else if event.phase == .preparing || event.phase == .scanning {
+                        Circle()
+                            .trim(from: 0.05, to: 0.36)
+                            .stroke(
+                                AngularGradient(
+                                    gradient: Gradient(colors: [accentColor.opacity(0.1), accentColor]),
+                                    center: .center
+                                ),
+                                style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                            )
+                            .frame(width: 66, height: 66)
+                            .rotationEffect(.degrees(spin && !reduce ? 360 : 0))
+                            .animation(
+                                reduce ? nil : Animation.linear(duration: 1.05).repeatForever(autoreverses: false),
+                                value: spin
+                            )
+                    } else {
+                        Circle()
+                            .fill(accentColor.opacity(0.18))
+                            .frame(width: 66, height: 66)
+                    }
+
+                    Image(systemName: glyphName)
+                        .font(.system(size: event.phase == .candidate ? 28 : 30, weight: .semibold))
+                        .foregroundColor(accentColor)
+                        .scaleEffect(event.phase == .candidate ? checkScale : 1.0)
+                }
+                .offset(x: shakeOffset)
+
+                VStack(spacing: 2) {
+                    Text(titleText)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                    Text("RecognizeMe")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(.white.opacity(0.55))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear { triggerPhaseAnimation() }
+            .onChange(of: event.phase) { _ in triggerPhaseAnimation() }
+        } else {
+            HStack(spacing: 6) {
+                Image(systemName: glyphName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(accentColor)
+                Text(titleText)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.95))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                PrivacyDotsView(privacy: privacy, isScreenRecording: isScreenRecording)
+            }
+        }
+    }
+
+    private func triggerPhaseAnimation() {
+        let reduce = IslandMotion.reduceMotion
+        spin = (event.phase == .preparing || event.phase == .scanning) && !reduce
+        if event.phase == .candidate {
+            checkScale = reduce ? 1.0 : 0.45
+            withAnimation(IslandMotion.micro) { checkScale = 1.0 }
+        }
+        if !reduce && (event.phase == .rejected || event.phase == .timeout || event.phase == .error) {
+            withAnimation(.easeInOut(duration: 0.06)) { shakeOffset = -7 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) {
+                withAnimation(.easeInOut(duration: 0.06)) { shakeOffset = 7 }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                withAnimation(.easeInOut(duration: 0.06)) { shakeOffset = -4 }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) {
+                withAnimation(IslandMotion.micro) { shakeOffset = 0 }
+            }
+        } else {
+            shakeOffset = 0
+        }
+    }
+}
+
 // 檔案暫存托盤展開視圖（支援拖放加入、二次拖出至其他 App、在 Finder 顯示與清除）。
 struct FileShelfExpandedView: View {
     let items: [ShelfItem]
@@ -313,7 +456,7 @@ struct IslandView: View {
     private var attached: Bool { model.notchWidth != nil && !model.insideNotch }
 
     private var isSplitMusicTimer: Bool {
-        activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
+        model.faceEvent == nil && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
     }
 
     private var spokenDetail: String {
@@ -642,7 +785,16 @@ struct IslandView: View {
 
     @ViewBuilder
     private var mainStackContent: some View {
-        if model.showShelf || model.isDragHovered {
+        if let face = model.faceEvent, face.phase != .stopped {
+            FaceIDWidgetView(
+                event: face,
+                expanded: model.expanded,
+                privacy: model.privacy,
+                isScreenRecording: model.isScreenRecording
+            )
+            .id("face-\(model.expanded)")
+            .transition(.liveActivityMorph)
+        } else if model.showShelf || model.isDragHovered {
             FileShelfExpandedView(
                 items: model.shelfItems,
                 isDragHovered: model.isDragHovered,
@@ -678,7 +830,7 @@ struct IslandView: View {
 
     @ViewBuilder
     private func cardView(shape: IslandShape, fillColor: Color) -> some View {
-        let isCompactPill = !model.expanded && activity == nil && (model.nowPlaying != nil || model.timerState != nil || !model.shelfItems.isEmpty)
+        let isCompactPill = !model.expanded && model.faceEvent == nil && activity == nil && (model.nowPlaying != nil || model.timerState != nil || !model.shelfItems.isEmpty)
         let baseHPad: CGFloat = model.expanded ? 18 : (isCompactPill ? 8 : 12)
         let hPad: CGFloat = baseHPad + (attached && model.expanded ? IslandPlacement.flareWidth : 0)
         ZStack {
