@@ -1,7 +1,71 @@
 #if os(macOS)
 import AppKit
+import Combine
 import SwiftUI
 import IslandCore
+
+// 持久狀態模型：避免每次狀態更新重建 NSHostingView.rootView，讓 SwiftUI 彈簧物理動畫與過渡全程連續 60fps。
+final class IslandViewModel: ObservableObject {
+    @Published var activities: [Activity] = []
+    @Published var nowPlaying: NowPlayingState?
+    @Published var timerState: IslandTimer?
+    @Published var timerText: String = ""
+    @Published var isAlarmRinging: Bool = false
+    @Published var shelfItems: [ShelfItem] = []
+    @Published var showShelf: Bool = false
+    @Published var isDragHovered: Bool = false
+    @Published var privacy: PrivacyState = .inactive
+    @Published var expanded: Bool = false
+    @Published var insideNotch: Bool = false
+    @Published var notchWidth: CGFloat? = nil
+    @Published var pillSize: CGSize = CGSize(width: 100, height: 21)
+    @Published var topPadding: CGFloat = 2
+    @Published var useFixedCanvas: Bool = true
+    @Published var isVisible: Bool = true
+
+    var onToggle: () -> Void = {}
+    var onPrevious: () -> Void = {}
+    var onPlayPause: () -> Void = {}
+    var onNext: () -> Void = {}
+    var onTimerTogglePause: () -> Void = {}
+    var onTimerCancel: () -> Void = {}
+    var onRemoveShelfItem: (String) -> Void = { _ in }
+    var onClearShelf: () -> Void = {}
+}
+
+// 靈動島標準液態彈簧參數（仿 iPhone Dynamic Island 展開過衝與回彈，以及 ControlCenter LiveActivity 動效）。
+enum IslandMotion {
+    static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var morph: Animation? {
+        reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.74, blendDuration: 0.08)
+    }
+    static var content: Animation? {
+        reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.80, blendDuration: 0.05)
+    }
+    static var micro: Animation? {
+        reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.65, blendDuration: 0.04)
+    }
+}
+
+// 借鏡 ControlCenter LiveActivityHeightScalingModifier：內容隨外框展開縮放＋微模糊淡入淡出。
+private struct LiveActivityBlurScaleModifier: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(active ? 1.0 : 0.86, anchor: .top)
+            .blur(radius: active ? 0 : 4)
+            .opacity(active ? 1 : 0)
+    }
+}
+
+private extension AnyTransition {
+    static var liveActivityMorph: AnyTransition {
+        .modifier(
+            active: LiveActivityBlurScaleModifier(active: false),
+            identity: LiveActivityBlurScaleModifier(active: true)
+        )
+    }
+}
 
 // 音樂播放動態波形（4 條高低律動音訊條）；系統啟用「減少動態效果」時維持靜態。
 struct WaveformView: View {
@@ -9,17 +73,17 @@ struct WaveformView: View {
     @State private var phase = false
 
     var body: some View {
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduce = IslandMotion.reduceMotion
         HStack(spacing: 2) {
             ForEach(0..<4, id: \.self) { idx in
                 let heights: [CGFloat] = active
                     ? (phase ? [4, 11, 6, 10] : [10, 5, 12, 4])
                     : [4, 4, 4, 4]
                 Capsule()
-                    .fill(Color.white.opacity(active ? 0.9 : 0.45))
+                    .fill(Color.white.opacity(active ? 0.92 : 0.42))
                     .frame(width: 2, height: heights[idx])
                     .animation(
-                        active && !reduceMotion
+                        active && !reduce
                             ? Animation.easeInOut(duration: 0.36 + Double(idx) * 0.08).repeatForever(autoreverses: true)
                             : .default,
                         value: phase
@@ -28,10 +92,42 @@ struct WaveformView: View {
         }
         .frame(height: 12)
         .onAppear {
-            if active && !reduceMotion { phase = true }
+            if active && !reduce { phase = true }
         }
         .onChange(of: active) { playing in
-            phase = playing && !reduceMotion
+            phase = playing && !reduce
+        }
+    }
+}
+
+// 隱私指示燈（攝影機綠點／麥克風橘點），具柔和呼吸動效。
+struct PrivacyDotsView: View {
+    let privacy: PrivacyState
+    @State private var pulse = false
+
+    var body: some View {
+        if privacy.anyActive {
+            let reduce = IslandMotion.reduceMotion
+            HStack(spacing: 3) {
+                if privacy.cameraActive {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: Color.green.opacity(0.65), radius: pulse ? 3 : 1)
+                }
+                if privacy.microphoneActive {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: Color.orange.opacity(0.65), radius: pulse ? 3 : 1)
+                }
+            }
+            .scaleEffect(pulse && !reduce ? 1.12 : 0.94)
+            .animation(
+                reduce ? nil : Animation.easeInOut(duration: 1.1).repeatForever(autoreverses: true),
+                value: pulse
+            )
+            .onAppear { if !reduce { pulse = true } }
         }
     }
 }
@@ -139,62 +235,46 @@ private struct ShelfCardView: View {
 }
 
 struct IslandView: View {
-    let activities: [Activity]
-    private var activity: Activity? { activities.first }
-    private var secondaryCount: Int { max(0, activities.count - 1) }
-    let nowPlaying: NowPlayingState?
-    let timerState: IslandTimer?
-    let timerText: String
-    let shelfItems: [ShelfItem]
-    let showShelf: Bool
-    let isDragHovered: Bool
-    let privacy: PrivacyState
-    let expanded: Bool
-    var insideNotch = false
-    var notchWidth: CGFloat?
-    private var attached: Bool { notchWidth != nil && !insideNotch }
+    @ObservedObject var model: IslandViewModel
+    @State private var ringPulse = false
+    @State private var pressScale: CGFloat = 1.0
 
-    let toggle: () -> Void
-    let onPrevious: () -> Void
-    let onPlayPause: () -> Void
-    let onNext: () -> Void
-    let onTimerTogglePause: () -> Void
-    let onTimerCancel: () -> Void
-    let onRemoveShelfItem: (String) -> Void
-    let onClearShelf: () -> Void
+    private var activity: Activity? { model.activities.first }
+    private var secondaryCount: Int { max(0, model.activities.count - 1) }
+    private var attached: Bool { model.notchWidth != nil && !model.insideNotch }
 
     private var isSplitMusicTimer: Bool {
-        activity == nil && !showShelf && !isDragHovered && nowPlaying != nil && timerState != nil
+        activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
     }
 
     private var spokenDetail: String {
-        if showShelf || isDragHovered {
-            return "檔案暫存托盤，共 \(shelfItems.count) 個檔案"
+        if model.showShelf || model.isDragHovered {
+            return "檔案暫存托盤，共 \(model.shelfItems.count) 個檔案"
         }
         if let item = activity {
             var parts: [String] = []
             if let p = item.progress { parts.append("\(Int(p * 100))%") }
-            if expanded {
+            if model.expanded {
                 if !item.detail.isEmpty { parts.append(item.detail) }
-                parts += activities.dropFirst().prefix(2).map(\.title)
+                parts += model.activities.dropFirst().prefix(2).map(\.title)
             } else if secondaryCount > 0 { parts.append("另有 \(secondaryCount) 項活動") }
             return parts.joined(separator: "，")
         }
-        if isSplitMusicTimer, let np = nowPlaying, let t = timerState {
-            return "\(np.title)，以及\(t.label) \(timerText)"
+        if isSplitMusicTimer, let np = model.nowPlaying, let t = model.timerState {
+            return "\(np.title)，以及\(t.label) \(model.timerText)"
         }
-        if let t = timerState {
+        if let t = model.timerState {
             let state = t.isPaused ? "已暫停" : "倒數中"
-            return "\(t.label) \(timerText)，\(state)"
+            return "\(t.label) \(model.timerText)，\(state)"
         }
-        if let np = nowPlaying {
+        if let np = model.nowPlaying {
             let state = np.isPlaying ? "播放中" : "已暫停"
             return np.artist.isEmpty ? "\(np.title)，\(state)" : "\(np.title) · \(np.artist)，\(state)"
         }
-        if privacy.anyActive {
+        if model.privacy.anyActive {
             var active: [String] = []
-            if privacy.cameraActive { active.append("攝影機使用中") }
-            if privacy.microphoneActive { active.append("麥克風使用中") }
+            if model.privacy.cameraActive { active.append("攝影機使用中") }
+            if model.privacy.microphoneActive { active.append("麥克風使用中") }
             return active.joined(separator: "，")
         }
         return "目前沒有活動"
@@ -207,19 +287,20 @@ struct IslandView: View {
         case .agent: return "terminal"
         case .music: return "music.note"
         case .battery: return "battery.75"
-        case .system: return "bell"
+        case .system: return model.isAlarmRinging ? "bell.and.waves.left.and.right.fill" : "bell"
         case nil: return "circle.fill"
         }
     }
 
-    @ViewBuilder
-    private var privacyDots: some View {
-        if privacy.anyActive {
-            HStack(spacing: 3) {
-                if privacy.cameraActive { Circle().fill(Color.green).frame(width: 6, height: 6) }
-                if privacy.microphoneActive { Circle().fill(Color.orange).frame(width: 6, height: 6) }
-            }
+    private func accentColor(for item: Activity) -> Color {
+        if model.isAlarmRinging { return .orange }
+        if item.id == "battery" {
+            if let p = item.progress, p <= 0.20 { return .red }
+            return item.title.contains("電源") ? .green : .white.opacity(0.9)
         }
+        if item.id == "audio-mute" { return item.title.contains("已靜音") ? .orange : .white.opacity(0.9) }
+        if item.id == "bt-audio" { return .cyan }
+        return .white.opacity(0.92)
     }
 
     @ViewBuilder
@@ -242,18 +323,36 @@ struct IslandView: View {
 
     @ViewBuilder
     private func activityContent(_ item: Activity) -> some View {
+        let accent = accentColor(for: item)
         HStack(spacing: 9) {
-            Image(systemName: symbol(for: item.kind)).font(.system(size: 14, weight: .medium)).foregroundColor(.white.opacity(0.9))
+            Image(systemName: symbol(for: item.kind))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(accent)
+                .rotationEffect(.degrees(model.isAlarmRinging && ringPulse ? 12 : (model.isAlarmRinging ? -12 : 0)))
+                .animation(
+                    model.isAlarmRinging && !IslandMotion.reduceMotion
+                        ? Animation.easeInOut(duration: 0.14).repeatForever(autoreverses: true)
+                        : .default,
+                    value: ringPulse
+                )
             Text(item.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
             Spacer(minLength: 0)
             if secondaryCount > 0 { Text("+\(secondaryCount)").font(.system(size: 10, weight: .medium)).foregroundColor(.white.opacity(0.7)) }
-            if let p = item.progress { Text("\(Int(p * 100))%").font(.system(size: 11, design: .monospaced)).foregroundColor(.white.opacity(0.75)) }
-            privacyDots
+            if let p = item.progress {
+                Text("\(Int(p * 100))%")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundColor(accent)
+            }
+            PrivacyDotsView(privacy: model.privacy)
         }
-        if expanded {
+        if model.expanded {
             Text(item.detail.isEmpty ? "活動進行中" : item.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.75)).lineLimit(2)
-            if let p = item.progress { ProgressView(value: p).progressViewStyle(LinearProgressViewStyle(tint: .white)) }
-            ForEach(Array(activities.dropFirst().prefix(2)), id: \.id) { secondary in
+            if let p = item.progress {
+                ProgressView(value: p)
+                    .progressViewStyle(LinearProgressViewStyle(tint: accent))
+                    .scaleEffect(x: 1, y: 0.8, anchor: .center)
+            }
+            ForEach(Array(model.activities.dropFirst().prefix(2)), id: \.id) { secondary in
                 HStack(spacing: 6) {
                     Image(systemName: symbol(for: secondary.kind)).font(.system(size: 10))
                     Text(secondary.title).font(.system(size: 11)).lineLimit(1)
@@ -276,7 +375,7 @@ struct IslandView: View {
                 }
                 Spacer(minLength: 0)
                 WaveformView(active: np.isPlaying)
-                privacyDots
+                PrivacyDotsView(privacy: model.privacy)
             }
             if !compactHeight, let p = np.progress {
                 ProgressView(value: p)
@@ -285,13 +384,13 @@ struct IslandView: View {
             }
             HStack(spacing: 30) {
                 Spacer(minLength: 0)
-                Button(action: onPrevious) {
+                Button(action: model.onPrevious) {
                     Image(systemName: "backward.fill").font(.system(size: 14))
                 }.buttonStyle(.plain)
-                Button(action: onPlayPause) {
+                Button(action: model.onPlayPause) {
                     Image(systemName: np.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 17))
                 }.buttonStyle(.plain)
-                Button(action: onNext) {
+                Button(action: model.onNext) {
                     Image(systemName: "forward.fill").font(.system(size: 14))
                 }.buttonStyle(.plain)
                 Spacer(minLength: 0)
@@ -302,7 +401,7 @@ struct IslandView: View {
 
     @ViewBuilder
     private func nowPlayingContent(_ np: NowPlayingState) -> some View {
-        if expanded {
+        if model.expanded {
             nowPlayingExpanded(np)
         } else {
             HStack(spacing: 0) {
@@ -310,7 +409,7 @@ struct IslandView: View {
                 Spacer(minLength: 8)
                 HStack(spacing: 4) {
                     WaveformView(active: np.isPlaying)
-                    privacyDots
+                    PrivacyDotsView(privacy: model.privacy)
                 }
             }
         }
@@ -322,7 +421,7 @@ struct IslandView: View {
         let btnSize: CGFloat = compact ? 28 : 38
         HStack(spacing: 10) {
             HStack(spacing: 8) {
-                Button(action: onTimerTogglePause) {
+                Button(action: model.onTimerTogglePause) {
                     ZStack {
                         Circle().fill(accent.opacity(0.24)).frame(width: btnSize, height: btnSize)
                         Image(systemName: timer.isPaused ? "play.fill" : "pause.fill")
@@ -330,7 +429,7 @@ struct IslandView: View {
                             .foregroundColor(accent)
                     }
                 }.buttonStyle(.plain)
-                Button(action: onTimerCancel) {
+                Button(action: model.onTimerCancel) {
                     ZStack {
                         Circle().fill(Color.white.opacity(0.18)).frame(width: btnSize, height: btnSize)
                         Image(systemName: "xmark")
@@ -344,7 +443,7 @@ struct IslandView: View {
                 Text(timer.isPaused ? "\(timer.label) · 已暫停" : timer.label)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundColor(accent.opacity(0.85))
-                Text(timerText)
+                Text(model.timerText)
                     .font(.system(size: compact ? 19 : 26, weight: .medium, design: .rounded).monospacedDigit())
                     .foregroundColor(accent)
             }
@@ -354,7 +453,7 @@ struct IslandView: View {
     @ViewBuilder
     private func timerContent(_ timer: IslandTimer) -> some View {
         let accent = Color.orange
-        if expanded {
+        if model.expanded {
             timerRowExpanded(timer)
         } else {
             HStack(spacing: 0) {
@@ -363,16 +462,16 @@ struct IslandView: View {
                     .foregroundColor(accent)
                 Spacer(minLength: 8)
                 HStack(spacing: 4) {
-                    Text(timerText)
+                    Text(model.timerText)
                         .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundColor(accent)
-                    privacyDots
+                    PrivacyDotsView(privacy: model.privacy)
                 }
             }
         }
     }
 
-    // 雙活動收合分離氣泡（對照 iPhone 0:52）：左側音樂主膠囊 + 6 pt 透明間隔 + 右側獨立橘色計時圓氣泡。
+    // 雙活動分離氣泡（對照 iPhone 0:52）：左側音樂膠囊＋6 pt 透明間距＋右側彈簧彈出的橘色計時氣泡。
     @ViewBuilder
     private func splitCompactView(np: NowPlayingState, timer: IslandTimer, fillColor: Color) -> some View {
         HStack(spacing: 6) {
@@ -395,37 +494,38 @@ struct IslandView: View {
             }
             .aspectRatio(1, contentMode: .fit)
             .frame(maxHeight: .infinity)
+            .transition(.scale(scale: 0.4).combined(with: .opacity))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .onTapGesture(perform: toggle)
+        .onTapGesture(perform: handleTap)
     }
 
     @ViewBuilder
     private var idleContent: some View {
-        if !expanded && !shelfItems.isEmpty {
+        if !model.expanded && !model.shelfItems.isEmpty {
             HStack(spacing: 0) {
                 Image(systemName: "tray.full.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.cyan)
                 Spacer(minLength: 6)
-                Text("\(shelfItems.count) 個檔案")
+                Text("\(model.shelfItems.count) 個檔案")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white.opacity(0.9))
-                privacyDots
+                PrivacyDotsView(privacy: model.privacy)
             }
         } else {
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
-                if !insideNotch && !privacy.anyActive {
+                if !model.insideNotch && !model.privacy.anyActive {
                     Circle().fill(Color.white.opacity(0.24)).frame(width: 6, height: 6)
                 }
-                if expanded { Text("LegacyIsland").font(.system(size: 12, weight: .medium)) }
-                privacyDots
+                if model.expanded { Text("LegacyIsland").font(.system(size: 12, weight: .medium)) }
+                PrivacyDotsView(privacy: model.privacy)
                 Spacer(minLength: 0)
             }
-            if expanded {
-                Text(privacy.anyActive ? spokenDetail : "目前沒有活動 · 可直接拖曳檔案至此")
+            if model.expanded {
+                Text(model.privacy.anyActive ? spokenDetail : "目前沒有活動 · 可直接拖曳檔案至此")
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.7))
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -435,68 +535,131 @@ struct IslandView: View {
 
     @ViewBuilder
     private var mainStackContent: some View {
-        if showShelf || isDragHovered {
+        if model.showShelf || model.isDragHovered {
             FileShelfExpandedView(
-                items: shelfItems,
-                isDragHovered: isDragHovered,
-                onRemove: onRemoveShelfItem,
-                onClear: onClearShelf
+                items: model.shelfItems,
+                isDragHovered: model.isDragHovered,
+                onRemove: model.onRemoveShelfItem,
+                onClear: model.onClearShelf
             )
+            .transition(.liveActivityMorph)
         } else if let item = activity {
             activityContent(item)
-        } else if expanded && isSplitMusicTimer, let np = nowPlaying, let timer = timerState {
-            // 雙活動展開堆疊（音樂控制＋倒數計時器）。
-            nowPlayingExpanded(np, compactHeight: true)
-            Divider().background(Color.white.opacity(0.18))
-            timerRowExpanded(timer, compact: true)
-        } else if let timer = timerState {
+                .id("act-\(item.id)-\(model.expanded)")
+                .transition(.liveActivityMorph)
+        } else if model.expanded && isSplitMusicTimer, let np = model.nowPlaying, let timer = model.timerState {
+            VStack(alignment: .leading, spacing: 8) {
+                nowPlayingExpanded(np, compactHeight: true)
+                Divider().background(Color.white.opacity(0.18))
+                timerRowExpanded(timer, compact: true)
+            }
+            .transition(.liveActivityMorph)
+        } else if let timer = model.timerState {
             timerContent(timer)
-        } else if let np = nowPlaying {
+                .id("timer-\(model.expanded)")
+                .transition(.liveActivityMorph)
+        } else if let np = model.nowPlaying {
             nowPlayingContent(np)
+                .id("np-\(model.expanded)")
+                .transition(.liveActivityMorph)
         } else {
             idleContent
+                .id("idle-\(model.expanded)")
+                .transition(.liveActivityMorph)
         }
     }
 
     @ViewBuilder
     private func cardView(shape: IslandShape, fillColor: Color) -> some View {
-        let isCompactPill = !expanded && activity == nil && (nowPlaying != nil || timerState != nil || !shelfItems.isEmpty)
-        let baseHPad: CGFloat = expanded ? 18 : (isCompactPill ? 8 : 12)
-        let hPad: CGFloat = baseHPad + (attached && expanded ? IslandPlacement.flareWidth : 0)
+        let isCompactPill = !model.expanded && activity == nil && (model.nowPlaying != nil || model.timerState != nil || !model.shelfItems.isEmpty)
+        let baseHPad: CGFloat = model.expanded ? 18 : (isCompactPill ? 8 : 12)
+        let hPad: CGFloat = baseHPad + (attached && model.expanded ? IslandPlacement.flareWidth : 0)
         ZStack {
             shape.fill(fillColor)
+            if model.isDragHovered {
+                shape.stroke(Color.cyan.opacity(0.75), lineWidth: 1.5)
+            } else if model.isAlarmRinging {
+                shape.stroke(Color.orange.opacity(ringPulse ? 0.85 : 0.25), lineWidth: 1.5)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 mainStackContent
             }
             .padding(.horizontal, hPad)
-            .padding(.vertical, expanded ? 14 : 0)
+            .padding(.vertical, model.expanded ? 14 : 0)
             .padding(.top, attached ? IslandPlacement.neckHeight : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(shape)
         .contentShape(shape)
-        .onTapGesture(perform: toggle)
+        .onTapGesture(perform: handleTap)
     }
 
-    var body: some View {
-        let shape = IslandShape(notchWidth: notchWidth)
-        let fillColor: Color = notchWidth == nil ? Color(red: 0.035, green: 0.035, blue: 0.045) : .black
-        let a11yLabel: String = activity?.title ?? timerState?.label ?? nowPlaying?.title ?? "LegacyIsland"
+    private func handleTap() {
+        if !IslandMotion.reduceMotion {
+            withAnimation(IslandMotion.micro) { pressScale = 0.96 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) {
+                withAnimation(IslandMotion.micro) { pressScale = 1.0 }
+            }
+        }
+        model.onToggle()
+    }
+
+    @ViewBuilder
+    private var pillSurface: some View {
+        let shape = IslandShape(notchWidth: model.notchWidth)
+        let fillColor: Color = model.notchWidth == nil ? Color(red: 0.035, green: 0.035, blue: 0.045) : .black
         Group {
-            if !expanded && isSplitMusicTimer, let np = nowPlaying, let timer = timerState, notchWidth == nil {
+            if !model.expanded && isSplitMusicTimer, let np = model.nowPlaying, let timer = model.timerState, model.notchWidth == nil {
                 splitCompactView(np: np, timer: timer, fillColor: fillColor)
             } else {
                 cardView(shape: shape, fillColor: fillColor)
             }
         }
+        .scaleEffect(pressScale, anchor: .top)
+        .shadow(
+            color: Color.black.opacity(model.expanded ? 0.42 : 0.16),
+            radius: model.expanded ? 14 : 3,
+            x: 0,
+            y: model.expanded ? 6 : 1
+        )
+    }
+
+    var body: some View {
+        let a11yLabel: String = activity?.title ?? model.timerState?.label ?? model.nowPlaying?.title ?? "LegacyIsland"
+        Group {
+            if model.useFixedCanvas {
+                // 固定透明大畫布＋頂部居中定位：讓膠囊寬高與圓角可在 60fps 彈簧過衝下自由伸縮，絕不裁切圓角。
+                ZStack(alignment: .top) {
+                    Color.clear
+                    if model.isVisible {
+                        pillSurface
+                            .frame(width: model.pillSize.width, height: model.pillSize.height)
+                            .padding(.top, model.topPadding)
+                            .transition(.scale(scale: 0.6, anchor: .top).combined(with: .opacity))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .animation(IslandMotion.morph, value: model.pillSize)
+                .animation(IslandMotion.morph, value: model.expanded)
+                .animation(IslandMotion.morph, value: model.isVisible)
+                .animation(IslandMotion.content, value: isSplitMusicTimer)
+            } else {
+                pillSurface
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(IslandMotion.content, value: model.expanded)
+            }
+        }
         .foregroundColor(.white)
+        .onChange(of: model.isAlarmRinging) { ringing in
+            ringPulse = ringing && !IslandMotion.reduceMotion
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(a11yLabel)
         .accessibilityValue(spokenDetail)
-        .accessibilityHint(expanded ? "收合" : "展開")
+        .accessibilityHint(model.expanded ? "收合" : "展開")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { toggle() }
+        .accessibilityAction { handleTap() }
     }
 }
 #endif

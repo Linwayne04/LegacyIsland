@@ -75,7 +75,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var expanded = false
     private var showShelf = false
     private var isDragHovered = false
+    private let viewModel = IslandViewModel()
     private var panel: IslandPanel!
+    private var dropContainer: DropTargetContainerView!
     private var host: NSHostingView<IslandView>!
     private var status: NSStatusItem!
     private var rightCollapser: RightMenuBarCollapser!
@@ -93,7 +95,11 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var hiddenByUser = false
     private var lastLeftMenuMaxX: CGFloat?
     private var lastDisplayID: UInt32?
+    private var lastCanvasFrame: CGRect = .zero
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    // 固定透明畫布尺寸：容納展開卡片＋彈簧過衝與柔光陰影，避免 resize NSWindow 造成卡頓或圓角裁切。
+    private static let canvasSize = CGSize(width: 420, height: 240)
 
     // 狀態選單動態勾選項目參照。
     private var topModeMenuItem: NSMenuItem?
@@ -102,16 +108,25 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        panel = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: 100, height: 22), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel = IslandPanel(contentRect: NSRect(origin: .zero, size: Self.canvasSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
         // 高於系統選單列（statusWindow = 25）一層，讓膠囊可穩固嵌在最頂端中央。
         panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
         panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
 
-        host = NSHostingView(rootView: makeIslandView(insideNotch: false, notchWidth: nil))
-        let container = DropTargetContainerView(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
-        container.onDragHoverChanged = { [weak self] hovering in
+        viewModel.onToggle = { [weak self] in self?.toggle() }
+        viewModel.onPrevious = { [weak self] in self?.nowPlayingMonitor?.previousTrack() }
+        viewModel.onPlayPause = { [weak self] in self?.nowPlayingMonitor?.togglePlayPause() }
+        viewModel.onNext = { [weak self] in self?.nowPlayingMonitor?.nextTrack() }
+        viewModel.onTimerTogglePause = { [weak self] in self?.toggleTimerPause() }
+        viewModel.onTimerCancel = { [weak self] in self?.cancelTimer() }
+        viewModel.onRemoveShelfItem = { [weak self] id in self?.removeShelfItem(id: id) }
+        viewModel.onClearShelf = { [weak self] in self?.clearShelf() }
+
+        host = NSHostingView(rootView: IslandView(model: viewModel))
+        dropContainer = DropTargetContainerView(frame: NSRect(origin: .zero, size: Self.canvasSize))
+        dropContainer.onDragHoverChanged = { [weak self] hovering in
             guard let self = self, self.isDragHovered != hovering else { return }
             self.isDragHovered = hovering
             if hovering {
@@ -123,7 +138,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
             self.render(animate: true)
         }
-        container.onFilesDropped = { [weak self] urls in
+        dropContainer.onFilesDropped = { [weak self] urls in
             guard let self = self else { return }
             let paths = urls.map(\.path)
             if self.shelf.add(paths: paths, now: self.now) > 0 {
@@ -132,10 +147,10 @@ final class Controller: NSObject, NSApplicationDelegate {
                 self.render(animate: true)
             }
         }
-        host.frame = container.bounds
+        host.frame = dropContainer.bounds
         host.autoresizingMask = [.width, .height]
-        container.addSubview(host)
-        panel.contentView = container
+        dropContainer.addSubview(host)
+        panel.contentView = dropContainer
 
         setupMenu()
         rightCollapser = RightMenuBarCollapser(autoRecollapseEnabled: settings.autoRecollapseRightBar)
@@ -163,28 +178,30 @@ final class Controller: NSObject, NSApplicationDelegate {
         timer?.tolerance = 0.15
     }
 
-    private func makeIslandView(insideNotch: Bool, notchWidth: CGFloat?) -> IslandView {
-        IslandView(
-            activities: displayed,
-            nowPlaying: nowPlaying,
-            timerState: activeTimer,
-            timerText: activeTimer?.formattedRemaining(now: now) ?? "",
-            shelfItems: shelf.items,
-            showShelf: showShelf,
-            isDragHovered: isDragHovered,
-            privacy: privacy,
-            expanded: expanded,
-            insideNotch: insideNotch,
-            notchWidth: notchWidth,
-            toggle: { [weak self] in self?.toggle() },
-            onPrevious: { [weak self] in self?.nowPlayingMonitor?.previousTrack() },
-            onPlayPause: { [weak self] in self?.nowPlayingMonitor?.togglePlayPause() },
-            onNext: { [weak self] in self?.nowPlayingMonitor?.nextTrack() },
-            onTimerTogglePause: { [weak self] in self?.toggleTimerPause() },
-            onTimerCancel: { [weak self] in self?.cancelTimer() },
-            onRemoveShelfItem: { [weak self] id in self?.removeShelfItem(id: id) },
-            onClearShelf: { [weak self] in self?.clearShelf() }
-        )
+    private func syncViewModel(insideNotch: Bool, notchWidth: CGFloat?, pillSize: CGSize, topPadding: CGFloat, useFixedCanvas: Bool, visible: Bool, animate: Bool) {
+        let apply = {
+            self.viewModel.activities = self.displayed
+            self.viewModel.nowPlaying = self.nowPlaying
+            self.viewModel.timerState = self.activeTimer
+            self.viewModel.timerText = self.activeTimer?.formattedRemaining(now: self.now) ?? ""
+            self.viewModel.isAlarmRinging = (self.alarmSound != nil)
+            self.viewModel.shelfItems = self.shelf.items
+            self.viewModel.showShelf = self.showShelf
+            self.viewModel.isDragHovered = self.isDragHovered
+            self.viewModel.privacy = self.privacy
+            self.viewModel.expanded = self.expanded
+            self.viewModel.insideNotch = insideNotch
+            self.viewModel.notchWidth = notchWidth
+            self.viewModel.pillSize = pillSize
+            self.viewModel.topPadding = topPadding
+            self.viewModel.useFixedCanvas = useFixedCanvas
+            self.viewModel.isVisible = visible
+        }
+        if animate, let anim = IslandMotion.morph {
+            withAnimation(anim, apply)
+        } else {
+            apply()
+        }
     }
 
     private func setupMenu() {
@@ -372,6 +389,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func stopTimerAlarm() {
         alarmSound?.stop()
         alarmSound = nil
+        viewModel.isAlarmRinging = false
     }
     private func startTimer(label: String, minutes: Int) {
         stopTimerAlarm()
@@ -520,7 +538,9 @@ final class Controller: NSObject, NSApplicationDelegate {
 
         let capsuleMode = resolveCapsuleMode()
         let hasLiveContent = capsuleMode != .idle
-        let targetFrame: CGRect
+        lastDisplayID = display.id
+        lastTimerText = activeTimer?.formattedRemaining(now: now) ?? ""
+
         if display.notch == nil && settings.topMenuBarMode {
             let leftMax = leftMenuMonitor.frontmostMenuMaxX(in: display.screenFrame)
             lastLeftMenuMaxX = leftMax
@@ -531,11 +551,43 @@ final class Controller: NSObject, NSApplicationDelegate {
                 secondaryCount: max(0, displayed.count - 1),
                 leftMenuMaxX: leftMax
             ) else { panel.orderOut(nil); return }
-            if layout.hiddenForLeftMenu {
-                panel.orderOut(nil)
-                return
+
+            // 固定透明大畫布對齊螢幕最頂正中央；所有寬高伸縮與圓角過衝皆由 SwiftUI 彈簧在畫布內 60fps 完成。
+            let canvasW = min(display.screenFrame.width, Self.canvasSize.width)
+            let canvasH = min(display.screenFrame.height, Self.canvasSize.height)
+            let canvasFrame = CGRect(
+                x: (display.screenFrame.midX - canvasW / 2).rounded(),
+                y: display.screenFrame.maxY - canvasH,
+                width: canvasW,
+                height: canvasH
+            )
+            if canvasFrame != lastCanvasFrame {
+                lastCanvasFrame = canvasFrame
+                panel.setFrame(canvasFrame, display: true)
             }
-            targetFrame = layout.frame
+
+            let topPad = max(0, display.screenFrame.maxY - layout.frame.maxY)
+            // 計算膠囊在畫布內部的 AppKit 座標（原點在左下角），供點擊穿透與拖放感應使用。
+            let hitX = (canvasW - layout.frame.width) / 2
+            let hitY = canvasH - topPad - layout.frame.height
+            dropContainer.restrictHitTesting = true
+            dropContainer.activeHitRect = layout.hiddenForLeftMenu
+                ? .zero
+                : CGRect(x: hitX, y: hitY, width: layout.frame.width, height: layout.frame.height)
+
+            syncViewModel(
+                insideNotch: false,
+                notchWidth: nil,
+                pillSize: layout.frame.size,
+                topPadding: topPad,
+                useFixedCanvas: true,
+                visible: !layout.hiddenForLeftMenu,
+                animate: animate && panel.isVisible
+            )
+            if !panel.isVisible {
+                panel.orderFrontRegardless()
+                fixedSpace?.pin(panel)
+            }
         } else {
             guard let frame = IslandPlacement.frame(
                 in: display,
@@ -543,21 +595,29 @@ final class Controller: NSObject, NSApplicationDelegate {
                 hasActivity: hasLiveContent,
                 secondaryCount: max(0, displayed.count - 1)
             ) else { panel.orderOut(nil); return }
-            targetFrame = frame
+            lastCanvasFrame = .zero
+            dropContainer.restrictHitTesting = false
+            dropContainer.activeHitRect = .zero
+            syncViewModel(
+                insideNotch: display.notch != nil && !hasLiveContent && !expanded,
+                notchWidth: display.notch?.width,
+                pillSize: frame.size,
+                topPadding: 0,
+                useFixedCanvas: false,
+                visible: true,
+                animate: animate && panel.isVisible
+            )
+            let animated = animate && panel.isVisible && !IslandMotion.reduceMotion
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = animated ? 0.24 : 0
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                panel.animator().setFrame(frame, display: true)
+            }
+            if !panel.isVisible {
+                panel.orderFrontRegardless()
+                fixedSpace?.pin(panel)
+            }
         }
-        lastDisplayID = display.id
-        lastTimerText = activeTimer?.formattedRemaining(now: now) ?? ""
-        host.rootView = makeIslandView(
-            insideNotch: display.notch != nil && !hasLiveContent && !expanded,
-            notchWidth: display.notch?.width
-        )
-        let animated = animate && panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated ? 0.18 : 0
-            context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().setFrame(targetFrame, display: true)
-        }
-        if !panel.isVisible { panel.orderFrontRegardless(); fixedSpace?.pin(panel) }
     }
     func applicationWillTerminate(_ notification: Notification) {
         stopTimerAlarm()
