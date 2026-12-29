@@ -58,10 +58,12 @@ final class RightMenuBarCollapser: NSObject {
     private let spacerItem: NSStatusItem
     private var recollapseWorkItem: DispatchWorkItem?
     var autoRecollapseEnabled: Bool
+    var autoRecollapseDelay: TimeInterval
     private(set) var isCollapsed: Bool
 
-    init(autoRecollapseEnabled: Bool = true) {
+    init(autoRecollapseEnabled: Bool = true, autoRecollapseDelay: TimeInterval = 8.0) {
         self.autoRecollapseEnabled = autoRecollapseEnabled
+        self.autoRecollapseDelay = autoRecollapseDelay
         isCollapsed = UserDefaults.standard.bool(forKey: Self.collapsedKey)
         // 先建立按鈕（靠右），再建立分隔項（靠左）；使用者可按住 Command 將圖示拖至分隔線左側。
         toggleItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -112,7 +114,7 @@ final class RightMenuBarCollapser: NSObject {
             self.setCollapsed(true)
         }
         recollapseWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(2.0, autoRecollapseDelay), execute: work)
     }
 
     private func applyState() {

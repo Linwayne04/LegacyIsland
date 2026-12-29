@@ -15,6 +15,7 @@ final class IslandViewModel: ObservableObject {
     @Published var showShelf: Bool = false
     @Published var isDragHovered: Bool = false
     @Published var privacy: PrivacyState = .inactive
+    @Published var isScreenRecording: Bool = false
     @Published var expanded: Bool = false
     @Published var insideNotch: Bool = false
     @Published var notchWidth: CGFloat? = nil
@@ -27,6 +28,7 @@ final class IslandViewModel: ObservableObject {
     var onPrevious: () -> Void = {}
     var onPlayPause: () -> Void = {}
     var onNext: () -> Void = {}
+    var onSeek: (Double) -> Void = { _ in }
     var onTimerTogglePause: () -> Void = {}
     var onTimerCancel: () -> Void = {}
     var onRemoveShelfItem: (String) -> Void = { _ in }
@@ -67,9 +69,10 @@ private extension AnyTransition {
     }
 }
 
-// 音樂播放動態波形（4 條高低律動音訊條）；系統啟用「減少動態效果」時維持靜態。
+// 音樂播放動態波形（4 條高低律動音訊條，可依專輯封面主色渲染）；系統啟用「減少動態效果」時維持靜態。
 struct WaveformView: View {
     let active: Bool
+    var tint: Color = .white
     @State private var phase = false
 
     var body: some View {
@@ -80,7 +83,7 @@ struct WaveformView: View {
                     ? (phase ? [4, 11, 6, 10] : [10, 5, 12, 4])
                     : [4, 4, 4, 4]
                 Capsule()
-                    .fill(Color.white.opacity(active ? 0.92 : 0.42))
+                    .fill(tint.opacity(active ? 0.94 : 0.42))
                     .frame(width: 2, height: heights[idx])
                     .animation(
                         active && !reduce
@@ -100,15 +103,70 @@ struct WaveformView: View {
     }
 }
 
-// 隱私指示燈（攝影機綠點／麥克風橘點），具柔和呼吸動效。
+// 可點擊／拖曳跳轉的音樂進度條（附已播放與總時長標籤）。
+private struct MusicScrubBar: View {
+    let progress: Double
+    let elapsed: Double
+    let duration: Double
+    let accent: Color
+    let onSeek: (Double) -> Void
+
+    @State private var dragFraction: Double?
+
+    var body: some View {
+        let displayed = dragFraction ?? progress
+        VStack(spacing: 4) {
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.22)).frame(height: 4)
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: w * CGFloat(min(1, max(0, displayed))), height: 4)
+                }
+                .frame(height: 12)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            dragFraction = min(1, max(0, Double(value.location.x / w)))
+                        }
+                        .onEnded { value in
+                            let target = min(1, max(0, Double(value.location.x / w)))
+                            dragFraction = nil
+                            onSeek(target)
+                        }
+                )
+            }
+            .frame(height: 12)
+
+            HStack {
+                Text(NowPlayingState.formatTime(dragFraction.map { $0 * duration } ?? elapsed))
+                Spacer(minLength: 0)
+                Text(NowPlayingState.formatTime(duration))
+            }
+            .font(.system(size: 9, weight: .medium, design: .rounded).monospacedDigit())
+            .foregroundColor(.white.opacity(0.58))
+        }
+    }
+}
+
+// 隱私指示燈（攝影機綠點／麥克風橘點／螢幕錄製紅點），具柔和呼吸動效。
 struct PrivacyDotsView: View {
     let privacy: PrivacyState
+    var isScreenRecording: Bool = false
     @State private var pulse = false
 
     var body: some View {
-        if privacy.anyActive {
+        if privacy.anyActive || isScreenRecording {
             let reduce = IslandMotion.reduceMotion
             HStack(spacing: 3) {
+                if isScreenRecording {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: Color.red.opacity(0.75), radius: pulse ? 3.5 : 1)
+                }
                 if privacy.cameraActive {
                     Circle()
                         .fill(Color.green)
@@ -222,6 +280,17 @@ private struct ShelfCardView: View {
             .onDrag {
                 NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
             }
+            .contextMenu {
+                Button("在 Finder 中顯示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+                Button("拷貝檔案路徑") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(item.path, forType: .string)
+                }
+                Divider()
+                Button("從暫存托盤移除", action: onRemove)
+            }
 
             Button(action: onRemove) {
                 Image(systemName: "xmark.circle.fill")
@@ -271,13 +340,31 @@ struct IslandView: View {
             let state = np.isPlaying ? "播放中" : "已暫停"
             return np.artist.isEmpty ? "\(np.title)，\(state)" : "\(np.title) · \(np.artist)，\(state)"
         }
-        if model.privacy.anyActive {
+        if model.privacy.anyActive || model.isScreenRecording {
             var active: [String] = []
+            if model.isScreenRecording { active.append("螢幕錄製中") }
             if model.privacy.cameraActive { active.append("攝影機使用中") }
             if model.privacy.microphoneActive { active.append("麥克風使用中") }
             return active.joined(separator: "，")
         }
         return "目前沒有活動"
+    }
+
+    private func symbol(for item: Activity) -> String {
+        switch item.id {
+        case "brightness": return "sun.max.fill"
+        case "wifi": return item.title.contains("已斷線") || item.title.contains("關閉") ? "wifi.slash" : "wifi"
+        case "focus": return item.title.contains("關閉") ? "moon" : "moon.fill"
+        case "unlock": return "lock.open.fill"
+        case "screen-rec": return "record.circle.fill"
+        case "audio-vol": return "speaker.wave.2.fill"
+        case "audio-mute": return item.title.contains("已靜音") ? "speaker.slash.fill" : "speaker.wave.2.fill"
+        case "bt-audio": return "headphones"
+        case "battery", "battery-charge", "battery-low":
+            return item.title.contains("充電") || item.title.contains("電源") ? "bolt.fill" : "battery.25"
+        default:
+            return symbol(for: item.kind)
+        }
     }
 
     private func symbol(for kind: ActivityKind?) -> String {
@@ -294,13 +381,27 @@ struct IslandView: View {
 
     private func accentColor(for item: Activity) -> Color {
         if model.isAlarmRinging { return .orange }
-        if item.id == "battery" {
-            if let p = item.progress, p <= 0.20 { return .red }
-            return item.title.contains("電源") ? .green : .white.opacity(0.9)
+        switch item.id {
+        case "brightness": return .yellow
+        case "wifi": return item.title.contains("已斷線") || item.title.contains("關閉") ? .orange : .cyan
+        case "focus": return item.title.contains("關閉") ? .white.opacity(0.75) : .purple
+        case "unlock": return .green
+        case "screen-rec": return .red
+        case "audio-mute": return item.title.contains("已靜音") ? .orange : .white.opacity(0.9)
+        case "bt-audio": return .cyan
+        case "battery", "battery-charge", "battery-low":
+            if item.title.contains("充電") || item.title.contains("電源") { return .green }
+            if let p = item.progress, p <= 0.10 { return .red }
+            if let p = item.progress, p <= 0.20 { return .orange }
+            return .white.opacity(0.9)
+        default:
+            return .white.opacity(0.92)
         }
-        if item.id == "audio-mute" { return item.title.contains("已靜音") ? .orange : .white.opacity(0.9) }
-        if item.id == "bt-audio" { return .cyan }
-        return .white.opacity(0.92)
+    }
+
+    private func musicAccentColor(_ np: NowPlayingState) -> Color {
+        guard let rgb = np.accentRGB else { return .white }
+        return Color(red: rgb.r, green: rgb.g, blue: rgb.b)
     }
 
     @ViewBuilder
@@ -325,7 +426,7 @@ struct IslandView: View {
     private func activityContent(_ item: Activity) -> some View {
         let accent = accentColor(for: item)
         HStack(spacing: 9) {
-            Image(systemName: symbol(for: item.kind))
+            Image(systemName: symbol(for: item))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(accent)
                 .rotationEffect(.degrees(model.isAlarmRinging && ringPulse ? 12 : (model.isAlarmRinging ? -12 : 0)))
@@ -343,7 +444,7 @@ struct IslandView: View {
                     .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                     .foregroundColor(accent)
             }
-            PrivacyDotsView(privacy: model.privacy)
+            PrivacyDotsView(privacy: model.privacy, isScreenRecording: model.isScreenRecording)
         }
         if model.expanded {
             Text(item.detail.isEmpty ? "活動進行中" : item.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.75)).lineLimit(2)
@@ -364,7 +465,8 @@ struct IslandView: View {
 
     @ViewBuilder
     private func nowPlayingExpanded(_ np: NowPlayingState, compactHeight: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: compactHeight ? 6 : 10) {
+        let tint = musicAccentColor(np)
+        VStack(alignment: .leading, spacing: compactHeight ? 6 : 8) {
             HStack(spacing: 12) {
                 artworkThumb(np.artworkData, size: compactHeight ? 32 : 42)
                 VStack(alignment: .leading, spacing: 2) {
@@ -374,13 +476,17 @@ struct IslandView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                WaveformView(active: np.isPlaying)
-                PrivacyDotsView(privacy: model.privacy)
+                WaveformView(active: np.isPlaying, tint: tint)
+                PrivacyDotsView(privacy: model.privacy, isScreenRecording: model.isScreenRecording)
             }
             if !compactHeight, let p = np.progress {
-                ProgressView(value: p)
-                    .progressViewStyle(LinearProgressViewStyle(tint: .white))
-                    .scaleEffect(x: 1, y: 0.75, anchor: .center)
+                MusicScrubBar(
+                    progress: p,
+                    elapsed: np.elapsed,
+                    duration: np.duration,
+                    accent: tint,
+                    onSeek: model.onSeek
+                )
             }
             HStack(spacing: 30) {
                 Spacer(minLength: 0)
@@ -401,6 +507,7 @@ struct IslandView: View {
 
     @ViewBuilder
     private func nowPlayingContent(_ np: NowPlayingState) -> some View {
+        let tint = musicAccentColor(np)
         if model.expanded {
             nowPlayingExpanded(np)
         } else {
@@ -408,8 +515,8 @@ struct IslandView: View {
                 artworkThumb(np.artworkData, size: 15)
                 Spacer(minLength: 8)
                 HStack(spacing: 4) {
-                    WaveformView(active: np.isPlaying)
-                    PrivacyDotsView(privacy: model.privacy)
+                    WaveformView(active: np.isPlaying, tint: tint)
+                    PrivacyDotsView(privacy: model.privacy, isScreenRecording: model.isScreenRecording)
                 }
             }
         }
@@ -465,7 +572,7 @@ struct IslandView: View {
                     Text(model.timerText)
                         .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundColor(accent)
-                    PrivacyDotsView(privacy: model.privacy)
+                    PrivacyDotsView(privacy: model.privacy, isScreenRecording: model.isScreenRecording)
                 }
             }
         }
@@ -480,7 +587,7 @@ struct IslandView: View {
                 HStack(spacing: 0) {
                     artworkThumb(np.artworkData, size: 15)
                     Spacer(minLength: 6)
-                    WaveformView(active: np.isPlaying)
+                    WaveformView(active: np.isPlaying, tint: musicAccentColor(np))
                 }
                 .padding(.horizontal, 7)
             }
@@ -512,20 +619,20 @@ struct IslandView: View {
                 Text("\(model.shelfItems.count) 個檔案")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white.opacity(0.9))
-                PrivacyDotsView(privacy: model.privacy)
+                PrivacyDotsView(privacy: model.privacy, isScreenRecording: model.isScreenRecording)
             }
         } else {
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
-                if !model.insideNotch && !model.privacy.anyActive {
+                if !model.insideNotch && !model.privacy.anyActive && !model.isScreenRecording {
                     Circle().fill(Color.white.opacity(0.24)).frame(width: 6, height: 6)
                 }
                 if model.expanded { Text("LegacyIsland").font(.system(size: 12, weight: .medium)) }
-                PrivacyDotsView(privacy: model.privacy)
+                PrivacyDotsView(privacy: model.privacy, isScreenRecording: model.isScreenRecording)
                 Spacer(minLength: 0)
             }
             if model.expanded {
-                Text(model.privacy.anyActive ? spokenDetail : "目前沒有活動 · 可直接拖曳檔案至此")
+                Text((model.privacy.anyActive || model.isScreenRecording) ? spokenDetail : "目前沒有活動 · 可直接拖曳檔案至此")
                     .font(.system(size: 11))
                     .foregroundColor(.white.opacity(0.7))
                     .frame(maxWidth: .infinity, alignment: .center)

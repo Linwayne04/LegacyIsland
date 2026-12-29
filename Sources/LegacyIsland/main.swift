@@ -62,16 +62,25 @@ struct BatteryState: Equatable {
 
 final class Controller: NSObject, NSApplicationDelegate {
     private let settings = IslandSettings()
+    private let launchManager = LaunchAtLoginManager()
+    private var preferencesController: PreferencesWindowController?
     private var store = ActivityStore()
     private var shelf = FileShelfStore()
+    private var batteryTracker = BatteryAlertTracker()
     private var displayed: [Activity] = []
     private var nowPlaying: NowPlayingState?
     private var activeTimer: IslandTimer?
     private var lastTimerText = ""
     private var alarmSound: NSSound?
+    private var previewSound: NSSound?
     private var lastMediaPoll: TimeInterval = 0
+    private var lastSlowSystemPoll: TimeInterval = 0
     private var privacy: PrivacyState = .inactive
+    private var isScreenRecording = false
     private var lastAudio: AudioOutputSnapshot?
+    private var lastBrightness: Float?
+    private var lastWiFi: WiFiSnapshot?
+    private var lastFocus: FocusAssertionState = .inactive
     private var expanded = false
     private var showShelf = false
     private var isDragHovered = false
@@ -84,6 +93,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     private let leftMenuMonitor = LeftMenuMonitor()
     private let privacyMonitor = PrivacyMonitor()
     private let audioMonitor = SystemAudioMonitor()
+    private let brightnessMonitor = DisplayBrightnessMonitor()
+    private let wifiMonitor = WiFiMonitor()
+    private let focusMonitor = FocusMonitor()
+    private let screenRecordingMonitor = ScreenRecordingMonitor()
     private var nowPlayingMonitor: NowPlayingMonitor!
     private let fixedSpace = FixedSpace()
     private var timer: Timer?
@@ -119,6 +132,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onPrevious = { [weak self] in self?.nowPlayingMonitor?.previousTrack() }
         viewModel.onPlayPause = { [weak self] in self?.nowPlayingMonitor?.togglePlayPause() }
         viewModel.onNext = { [weak self] in self?.nowPlayingMonitor?.nextTrack() }
+        viewModel.onSeek = { [weak self] fraction in self?.nowPlayingMonitor?.seek(to: fraction) }
         viewModel.onTimerTogglePause = { [weak self] in self?.toggleTimerPause() }
         viewModel.onTimerCancel = { [weak self] in self?.cancelTimer() }
         viewModel.onRemoveShelfItem = { [weak self] id in self?.removeShelfItem(id: id) }
@@ -153,7 +167,18 @@ final class Controller: NSObject, NSApplicationDelegate {
         panel.contentView = dropContainer
 
         setupMenu()
-        rightCollapser = RightMenuBarCollapser(autoRecollapseEnabled: settings.autoRecollapseRightBar)
+        rightCollapser = RightMenuBarCollapser(
+            autoRecollapseEnabled: settings.autoRecollapseRightBar,
+            autoRecollapseDelay: settings.autoRecollapseDelay
+        )
+        settings.onChange = { [weak self] in
+            guard let self = self else { return }
+            self.rightCollapser?.autoRecollapseEnabled = self.settings.autoRecollapseRightBar
+            self.rightCollapser?.autoRecollapseDelay = self.settings.autoRecollapseDelay
+            if !self.settings.autoRecollapseRightBar { self.rightCollapser?.cancelAutoRecollapse() }
+            self.syncMenuCheckmarks()
+            self.render(animate: true)
+        }
         nowPlayingMonitor = NowPlayingMonitor { [weak self] state in
             guard let self = self else { return }
             self.nowPlaying = state
@@ -161,10 +186,18 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         privacy = privacyMonitor.read()
         lastAudio = audioMonitor.read()
+        lastBrightness = brightnessMonitor.read()
+        lastWiFi = wifiMonitor.read()
+        lastFocus = focusMonitor.read()
+        isScreenRecording = settings.showScreenRecordingIndicator ? screenRecordingMonitor.isRecording() : false
+        lastSlowSystemPoll = now
 
-        DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)), name: Activity.notification, object: nil, suspensionBehavior: .drop)
-        DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveFace(_:)), name: FaceEvent.notification, object: nil, suspensionBehavior: .drop)
-        DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveResearch(_:)), name: ResearchEvent.notification, object: nil, suspensionBehavior: .drop)
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(self, selector: #selector(receive(_:)), name: Activity.notification, object: nil, suspensionBehavior: .drop)
+        dnc.addObserver(self, selector: #selector(receiveFace(_:)), name: FaceEvent.notification, object: nil, suspensionBehavior: .drop)
+        dnc.addObserver(self, selector: #selector(receiveResearch(_:)), name: ResearchEvent.notification, object: nil, suspensionBehavior: .drop)
+        dnc.addObserver(self, selector: #selector(receiveControl(_:)), name: IslandControlCommand.notification, object: nil, suspensionBehavior: .drop)
+        dnc.addObserver(self, selector: #selector(screenUnlocked(_:)), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil, suspensionBehavior: .drop)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged(_:)), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(suspend(_:)), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
@@ -172,7 +205,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         workspace.addObserver(self, selector: #selector(suspend(_:)), name: NSWorkspace.willSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(resume(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         workspace.addObserver(self, selector: #selector(frontAppChanged(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
-        battery = BatteryState.read(); lastBatteryPoll = now
+        if let b = BatteryState.read() {
+            battery = b
+            _ = batteryTracker.update(percent: b.percent, ac: b.ac)
+        }
+        lastBatteryPoll = now
         render(animate: false)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
         timer?.tolerance = 0.15
@@ -189,6 +226,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.showShelf = self.showShelf
             self.viewModel.isDragHovered = self.isDragHovered
             self.viewModel.privacy = self.privacy
+            self.viewModel.isScreenRecording = self.isScreenRecording
             self.viewModel.expanded = self.expanded
             self.viewModel.insideNotch = insideNotch
             self.viewModel.notchWidth = notchWidth
@@ -235,6 +273,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         menu.addItem(timerRoot)
 
         let settingsMenu = NSMenu()
+        let prefsItem = NSMenuItem(title: "開啟偏好設定視窗…", action: #selector(openPreferences), keyEquivalent: ",")
+        prefsItem.target = self
+        settingsMenu.addItem(prefsItem)
+        settingsMenu.addItem(.separator())
         topModeMenuItem = add("最頂居中模式（選單列內）", #selector(toggleTopMenuBarMode), to: settingsMenu)
         autoRecollapseMenuItem = add("右側圖示 8 秒自動重收合", #selector(toggleAutoRecollapse), to: settingsMenu)
         add("立即收合／展開右側圖示", #selector(toggleRightCollapse), to: settingsMenu)
@@ -296,6 +338,30 @@ final class Controller: NSObject, NSApplicationDelegate {
         if event.phase == .stopped { store.remove(ResearchEvent.activityID); updateDisplay(); return }
         if let activity = event.activity { submit(activity) }
     }
+    @objc private func receiveControl(_ note: Notification) {
+        guard sessionActive, let payload = note.userInfo?["json"] as? String,
+              payload.utf8.count <= 512,
+              let cmd = try? JSONDecoder().decode(IslandControlCommand.self, from: Data(payload.utf8)),
+              cmd.isValid else { return }
+        switch cmd.action {
+        case .toggle:
+            toggle()
+        case .toggleShelf:
+            toggleShelf()
+        case .timerStart:
+            if let duration = cmd.duration {
+                startTimer(label: cmd.label?.isEmpty == false ? cmd.label! : "計時器", seconds: duration)
+            }
+        case .timerTogglePause:
+            toggleTimerPause()
+        case .timerCancel:
+            cancelTimer()
+        }
+    }
+    @objc private func screenUnlocked(_ note: Notification) {
+        guard sessionActive, settings.showUnlockAlerts else { return }
+        submit(Activity(id: "unlock", kind: .system, title: "已解鎖", detail: "歡迎回來", ttl: 2.5))
+    }
     private func updateDisplay() {
         let next = store.snapshot(now: now)
         if displayed != next { displayed = next; render(animate: true) }
@@ -335,7 +401,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             privacy = nextPrivacy
             render(animate: false)
         }
-        if let audio = audioMonitor.read() {
+        if settings.showAudioAlerts, let audio = audioMonitor.read() {
             if let prev = lastAudio {
                 if audio.deviceID != prev.deviceID && audio.isBluetooth {
                     submit(Activity(id: "bt-audio", kind: .system, title: audio.deviceName, detail: "藍牙音訊已連線", ttl: 4))
@@ -347,6 +413,46 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
             lastAudio = audio
         }
+        if settings.showBrightnessAlerts, let b = brightnessMonitor.read() {
+            if let prev = lastBrightness, abs(b - prev) >= 0.02 {
+                submit(Activity(id: "brightness", kind: .system, title: "螢幕亮度", detail: "內建顯示器", progress: Double(b), ttl: 2.2))
+            }
+            lastBrightness = b
+        }
+        if now - lastSlowSystemPoll >= 2.0 {
+            lastSlowSystemPoll = now
+            if settings.showWiFiAlerts, let wifi = wifiMonitor.read() {
+                if let prev = lastWiFi, prev != wifi {
+                    if !wifi.powerOn {
+                        submit(Activity(id: "wifi", kind: .system, title: "Wi-Fi 已關閉", detail: "無線網路停用", ttl: 3))
+                    } else if let ssid = wifi.ssid, !ssid.isEmpty {
+                        submit(Activity(id: "wifi", kind: .system, title: ssid, detail: "Wi-Fi 已連線", ttl: 3.5))
+                    } else if prev.ssid != nil {
+                        submit(Activity(id: "wifi", kind: .system, title: "Wi-Fi 已斷線", detail: "尚未連線至網路", ttl: 3))
+                    }
+                }
+                lastWiFi = wifi
+            }
+            if settings.showFocusAlerts {
+                let nextFocus = focusMonitor.read()
+                if nextFocus != lastFocus {
+                    lastFocus = nextFocus
+                    if nextFocus.isActive {
+                        submit(Activity(id: "focus", kind: .system, title: nextFocus.displayName, detail: "已開啟專注模式", ttl: 3.5))
+                    } else {
+                        submit(Activity(id: "focus", kind: .system, title: "專注模式已關閉", detail: "恢復一般通知", ttl: 2.5))
+                    }
+                }
+            }
+            let nextRec = settings.showScreenRecordingIndicator ? screenRecordingMonitor.isRecording() : false
+            if nextRec != isScreenRecording {
+                isScreenRecording = nextRec
+                if nextRec {
+                    submit(Activity(id: "screen-rec", kind: .system, title: "正在錄製螢幕", detail: "原生螢幕錄製進行中", ttl: 3.5))
+                }
+                render(animate: true)
+            }
+        }
         if settings.topMenuBarMode, let screen = NSScreen.main {
             let nextMaxX = leftMenuMonitor.frontmostMenuMaxX(in: screen.frame)
             if nextMaxX != lastLeftMenuMaxX {
@@ -354,11 +460,21 @@ final class Controller: NSObject, NSApplicationDelegate {
                 render(animate: true)
             }
         }
-        if now - lastBatteryPoll >= 5 {
+        if now - lastBatteryPoll >= 3 {
             lastBatteryPoll = now
-            let next = BatteryState.read()
-            if let next = next, let old = battery, old.ac != next.ac || (next.percent <= 20 && old.percent > 20) { show(next) }
-            battery = next
+            if let next = BatteryState.read() {
+                battery = next
+                if settings.showBatteryAlerts, let event = batteryTracker.update(percent: next.percent, ac: next.ac) {
+                    switch event {
+                    case .pluggedIn(let p):
+                        submit(Activity(id: "battery-charge", kind: .battery, title: "充電中", detail: "已接上電源 · 目前電量 \(p)%", progress: Double(p) / 100, ttl: 4.5))
+                    case .unplugged(let p):
+                        submit(Activity(id: "battery", kind: .battery, title: "電池供電", detail: "剩餘電量 \(p)%", progress: Double(p) / 100, ttl: 3.5))
+                    case .lowBattery(let p, let critical):
+                        submit(Activity(id: "battery-low", kind: .battery, title: critical ? "電量嚴重不足" : "電量偏低", detail: "剩餘 \(p)%，建議立即接上電源", progress: Double(p) / 100, ttl: 7))
+                    }
+                }
+            }
         }
     }
 
@@ -372,19 +488,43 @@ final class Controller: NSObject, NSApplicationDelegate {
         stopTimerAlarm()
         let tone = settings.alarmTone
         guard tone != .silent else { return }
+        if let sound = loadToneSound(tone) {
+            sound.loops = true
+            sound.play()
+            alarmSound = sound
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+                if self?.alarmSound === sound { self?.stopTimerAlarm() }
+            }
+            return
+        }
+        NSSound.beep()
+    }
+    private func previewAlarmTone(_ tone: AlarmTone) {
+        previewSound?.stop()
+        previewSound = nil
+        guard tone != .silent else { return }
+        if let sound = loadToneSound(tone) {
+            sound.loops = false
+            sound.play()
+            previewSound = sound
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                if self?.previewSound === sound {
+                    sound.stop()
+                    self?.previewSound = nil
+                }
+            }
+            return
+        }
+        NSSound.beep()
+    }
+    private func loadToneSound(_ tone: AlarmTone) -> NSSound? {
         for path in tone.soundPaths {
             if FileManager.default.fileExists(atPath: path),
                let sound = NSSound(contentsOfFile: path, byReference: true) {
-                sound.loops = true
-                sound.play()
-                alarmSound = sound
-                DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
-                    self?.stopTimerAlarm()
-                }
-                return
+                return sound
             }
         }
-        NSSound.beep()
+        return nil
     }
     private func stopTimerAlarm() {
         alarmSound?.stop()
@@ -392,12 +532,27 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.isAlarmRinging = false
     }
     private func startTimer(label: String, minutes: Int) {
+        startTimer(label: label, seconds: TimeInterval(minutes * 60))
+    }
+    private func startTimer(label: String, seconds: TimeInterval) {
         stopTimerAlarm()
         showShelf = false
-        let t = IslandTimer(label: label, duration: TimeInterval(minutes * 60), now: now)
+        let t = IslandTimer(label: label, duration: seconds, now: now)
         activeTimer = t
         lastTimerText = t.formattedRemaining(now: now)
         render(animate: true)
+    }
+    @objc private func openPreferences() {
+        if preferencesController == nil {
+            preferencesController = PreferencesWindowController(
+                settings: settings,
+                launchManager: launchManager,
+                hasAccessibilityPermission: { [weak self] in self?.leftMenuMonitor.hasPermission ?? false },
+                onRequestAccessibility: { [weak self] in self?.requestAccessibilityPermission() },
+                onPreviewAlarmTone: { [weak self] tone in self?.previewAlarmTone(tone) }
+            )
+        }
+        preferencesController?.show()
     }
     @objc private func startTimer1m() { startTimer(label: "計時器", minutes: 1) }
     @objc private func startTimer5m() { startTimer(label: "計時器", minutes: 5) }
