@@ -88,22 +88,46 @@ public struct FocusAssertionState: Equatable {
 }
 
 public enum FocusAssertionParser {
-    public static func parse(_ data: Data) -> FocusAssertionState? {
+    public static func parse(_ data: Data, customNames: [String: String] = [:]) -> FocusAssertionState? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["data"] as? [[String: Any]],
               let first = entries.first else { return nil }
 
-        guard let records = first["storeAssertionRecords"] as? [[String: Any]],
-              let active = records.last else {
+        let records: [[String: Any]]
+        if let arr = first["storeAssertionRecords"] as? [[String: Any]] {
+            records = arr
+        } else if let dict = first["storeAssertionRecords"] as? [String: Any] {
+            records = dict.values.compactMap { $0 as? [String: Any] }
+        } else {
             return .inactive
         }
-        let details = active["assertionDetails"] as? [String: Any]
+
+        guard let active = records.last else {
+            return .inactive
+        }
+        let details = (active["assertionDetails"] as? [String: Any])
+            ?? ((active["assertion"] as? [String: Any])?["assertionDetails"] as? [String: Any])
         let modeID = details?["assertionDetailsModeIdentifier"] as? String
-        let name = displayName(for: modeID)
+        let name = displayName(for: modeID, customNames: customNames)
         return FocusAssertionState(isActive: true, modeIdentifier: modeID, displayName: name)
     }
 
-    public static func displayName(for modeIdentifier: String?) -> String {
+    public static func parseModeNames(_ data: Data) -> [String: String] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = root["data"] as? [[String: Any]],
+              let cfgs = entries.first?["modeConfigurations"] as? [String: Any] else { return [:] }
+        var result: [String: String] = [:]
+        for (modeID, raw) in cfgs {
+            if let entry = raw as? [String: Any],
+               let mode = entry["mode"] as? [String: Any],
+               let name = mode["name"] as? String, !name.isEmpty {
+                result[modeID] = name
+            }
+        }
+        return result
+    }
+
+    public static func displayName(for modeIdentifier: String?, customNames: [String: String] = [:]) -> String {
         guard let id = modeIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
             return "勿擾模式"
         }
@@ -117,7 +141,11 @@ public enum FocusAssertionParser {
         case "com.apple.focus.reading": return "閱讀專注"
         case "com.apple.focus.mindfulness": return "正念專注"
         case "com.apple.focus.driving": return "開車專注"
+        case "com.apple.focus.reduce-interruptions": return "減少干擾"
         default:
+            if let custom = customNames[id], !custom.isEmpty {
+                return custom
+            }
             if let suffix = id.split(separator: ".").last, !suffix.isEmpty {
                 return "專注 · \(suffix)"
             }

@@ -198,6 +198,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         dnc.addObserver(self, selector: #selector(receiveResearch(_:)), name: ResearchEvent.notification, object: nil, suspensionBehavior: .drop)
         dnc.addObserver(self, selector: #selector(receiveControl(_:)), name: IslandControlCommand.notification, object: nil, suspensionBehavior: .drop)
         dnc.addObserver(self, selector: #selector(screenUnlocked(_:)), name: Notification.Name("com.apple.screenIsUnlocked"), object: nil, suspensionBehavior: .drop)
+        dnc.addObserver(self, selector: #selector(focusDistributedChanged(_:)), name: Notification.Name("_NSDoNotDisturbEnabledNotification"), object: nil, suspensionBehavior: .drop)
+        dnc.addObserver(self, selector: #selector(focusDistributedChanged(_:)), name: Notification.Name("_NSDoNotDisturbDisabledNotification"), object: nil, suspensionBehavior: .drop)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged(_:)), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(suspend(_:)), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
@@ -361,6 +363,20 @@ final class Controller: NSObject, NSApplicationDelegate {
     @objc private func screenUnlocked(_ note: Notification) {
         guard sessionActive, settings.showUnlockAlerts else { return }
         submit(Activity(id: "unlock", kind: .system, title: "已解鎖", detail: "歡迎回來", ttl: 2.5))
+    }
+    @objc private func focusDistributedChanged(_ note: Notification) {
+        guard sessionActive, settings.showFocusAlerts else { return }
+        let enabled = (note.name.rawValue == "_NSDoNotDisturbEnabledNotification")
+        focusMonitor.applyDistributedHint(active: enabled)
+        let nextFocus = focusMonitor.current
+        if nextFocus != lastFocus {
+            lastFocus = nextFocus
+            if nextFocus.isActive {
+                submit(Activity(id: "focus", kind: .system, title: nextFocus.displayName, detail: "已開啟專注模式", ttl: 3.5))
+            } else {
+                submit(Activity(id: "focus", kind: .system, title: "專注模式已關閉", detail: "恢復一般通知", ttl: 2.5))
+            }
+        }
     }
     private func updateDisplay() {
         let next = store.snapshot(now: now)

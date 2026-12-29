@@ -46,6 +46,14 @@ final class ControlCommandTests: XCTestCase {
         """.data(using: .utf8)!
         XCTAssertEqual(FocusAssertionParser.parse(workJSON)?.displayName, "工作專注")
 
+        let dictRecordsJSON = """
+        {"data":[{"storeAssertionRecords":{"uuid-1":{"assertionDetails":{"assertionDetailsModeIdentifier":"com.apple.focus.custom"}}}}]}
+        """.data(using: .utf8)!
+        XCTAssertEqual(
+            FocusAssertionParser.parse(dictRecordsJSON, customNames: ["com.apple.focus.custom": "寫程式"])?.displayName,
+            "寫程式"
+        )
+
         XCTAssertNil(FocusAssertionParser.parse(Data("not json".utf8)))
     }
 

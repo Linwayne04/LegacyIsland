@@ -133,20 +133,28 @@ final class WiFiMonitor {
     }
 }
 
-// 唯讀監測 macOS 專注模式／勿擾模式（僅於 Assertions.json mtime 變更時解析，幾乎零開銷）。
+// 唯讀監測 macOS 專注模式／勿擾模式（整合 Assertions.json、ModeConfigurations.json 與 ControlCenter 狀態列視窗三通道）。
 final class FocusMonitor {
-    private let filePath: String
-    private var lastModified: Date?
+    private let assertionsPath: String
+    private let modeConfigPath: String
+    private var lastFileStamp: String?
+    private var customModeNames: [String: String] = [:]
+    private var lastAssertionState: FocusAssertionState = .inactive
+    private var notificationOverride: Bool?
     private(set) var current: FocusAssertionState = .inactive
 
     init() {
-        let homePath = (NSHomeDirectory() as NSString).appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
-        if FileManager.default.fileExists(atPath: homePath) {
-            filePath = homePath
-        } else if let consoleUser = Self.consoleUserHome() {
-            filePath = (consoleUser as NSString).appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
+        let baseHome: String
+        if geteuid() == 0, let console = Self.consoleUserHome() {
+            baseHome = console
         } else {
-            filePath = homePath
+            baseHome = NSHomeDirectory()
+        }
+        let dbDir = (baseHome as NSString).appendingPathComponent("Library/DoNotDisturb/DB")
+        assertionsPath = (dbDir as NSString).appendingPathComponent("Assertions.json")
+        modeConfigPath = (dbDir as NSString).appendingPathComponent("ModeConfigurations.json")
+        if let cfgData = FileManager.default.contents(atPath: modeConfigPath) {
+            customModeNames = FocusAssertionParser.parseModeNames(cfgData)
         }
     }
 
@@ -158,19 +166,60 @@ final class FocusMonitor {
         return String(cString: dir)
     }
 
-    // 僅在檔案更新或首次讀取時解析；回傳最新狀態（若讀不到檔案維持既有值）。
-    func read() -> FocusAssertionState {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: filePath),
-              let modDate = attrs[.modificationDate] as? Date else {
+    func applyDistributedHint(active: Bool) {
+        notificationOverride = active
+        _ = read(force: true)
+    }
+
+    // 透過 ControlCenter 狀態列視窗偵測專注模式圖示是否亮起（不需額外權限，即時反應）。
+    private func isFocusMenuBarItemVisible() -> Bool {
+        // 若使用者選擇「永遠顯示於選單列」，不能單憑視窗存在判斷開啟，改依賴 Assertions.json 與通知。
+        if let ccDefaults = UserDefaults(suiteName: "com.apple.controlcenter"),
+           ccDefaults.bool(forKey: "NSStatusItem Visible FocusModes") {
+            return false
+        }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for w in list {
+            let layer = w[kCGWindowLayer as String] as? Int ?? -1
+            guard layer == 25 else { continue }
+            let name = w[kCGWindowName as String] as? String ?? ""
+            if name == "FocusModes" {
+                return true
+            }
+        }
+        return false
+    }
+
+    // 綜合 Assertions.json（精確模式名稱）與 ControlCenter 狀態列指示（即時不延遲）。
+    func read(force: Bool = false) -> FocusAssertionState {
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: assertionsPath) {
+            let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+            let inode = (attrs[.systemFileNumber] as? NSNumber)?.int64Value ?? 0
+            let stamp = "\(inode):\(size):\(mtime)"
+            if force || lastFileStamp != stamp {
+                lastFileStamp = stamp
+                if let data = FileManager.default.contents(atPath: assertionsPath),
+                   let parsed = FocusAssertionParser.parse(data, customNames: customModeNames) {
+                    lastAssertionState = parsed
+                    notificationOverride = nil
+                }
+            }
+        }
+
+        if lastAssertionState.isActive {
+            current = lastAssertionState
             return current
         }
-        if lastModified == modDate { return current }
-        lastModified = modDate
-        guard let data = FileManager.default.contents(atPath: filePath),
-              let parsed = FocusAssertionParser.parse(data) else {
+
+        if isFocusMenuBarItemVisible() || notificationOverride == true {
+            current = FocusAssertionState(isActive: true, modeIdentifier: nil, displayName: "專注模式")
             return current
         }
-        current = parsed
+
+        current = .inactive
         return current
     }
 }
