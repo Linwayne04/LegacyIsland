@@ -72,6 +72,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var activeFaceEvent: FaceEvent?
     private var activeFaceExpiry: TimeInterval = 0
     private var autoExpandedForFace = false
+    private var hiddenForFaceEnrollment = false
     private var nowPlaying: NowPlayingState?
     private var activeTimer: IslandTimer?
     private var lastTimerText = ""
@@ -280,6 +281,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         menu.addItem(timerRoot)
 
         let faceMenu = NSMenu()
+        add("開啟 RecognizeMe 系統偏好設定面板", #selector(openRecognizeMePrefPane), to: faceMenu)
         add("開啟 RecognizeMe 設定／註冊人臉", #selector(openRecognizeMeSetup), to: faceMenu)
         add("新增備用外貌", #selector(openRecognizeMeAlternate), to: faceMenu)
         add("背景啟動 RecognizeMe 服務", #selector(startRecognizeMeAgent), to: faceMenu)
@@ -336,9 +338,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func submit(_ a: Activity) {
         guard sessionActive, store.submit(a, now: now) else { return }
         updateDisplay()
-        if activeFaceEvent != nil && now >= activeFaceExpiry {
+        if (activeFaceEvent != nil || hiddenForFaceEnrollment) && now >= activeFaceExpiry {
             activeFaceEvent = nil
             activeFaceExpiry = 0
+            hiddenForFaceEnrollment = false
             if autoExpandedForFace {
                 expanded = false
                 autoExpandedForFace = false
@@ -357,10 +360,11 @@ final class Controller: NSObject, NSApplicationDelegate {
               let event = try? JSONDecoder().decode(FaceEvent.self, from: Data(payload.utf8)), event.isValid else { return }
         handleFaceEvent(event)
     }
-    private func handleFaceEvent(_ event: FaceEvent) {
+    private func handleFaceEvent(_ event: FaceEvent, isPreview: Bool = false) {
         if event.phase == .stopped {
             activeFaceEvent = nil
             activeFaceExpiry = 0
+            hiddenForFaceEnrollment = false
             if autoExpandedForFace {
                 expanded = false
                 autoExpandedForFace = false
@@ -370,6 +374,16 @@ final class Controller: NSObject, NSApplicationDelegate {
             render(animate: true)
             return
         }
+        // 真實註冊期間（.enrolling），RecognizeMe 原生 NotchCaptureView 會在螢幕頂部中央展開即時相機畫面與四段光環；
+        // LegacyIsland 暫時避讓（隱藏頂部膠囊），避免遮擋或重疊相機預覽。
+        if !isPreview && event.phase == .enrolling {
+            hiddenForFaceEnrollment = true
+            activeFaceEvent = nil
+            activeFaceExpiry = now + 150
+            render(animate: true)
+            return
+        }
+        hiddenForFaceEnrollment = false
         activeFaceEvent = event
         let ttl: TimeInterval = (event.phase == .candidate || event.phase == .rejected || event.phase == .timeout || event.phase == .error) ? 2.4 : 6.0
         activeFaceExpiry = now + ttl
@@ -436,9 +450,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             render(animate: false)
         }
         updateDisplay()
-        if activeFaceEvent != nil && now >= activeFaceExpiry {
+        if (activeFaceEvent != nil || hiddenForFaceEnrollment) && now >= activeFaceExpiry {
             activeFaceEvent = nil
             activeFaceExpiry = 0
+            hiddenForFaceEnrollment = false
             if autoExpandedForFace {
                 expanded = false
                 autoExpandedForFace = false
@@ -613,6 +628,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         lastTimerText = t.formattedRemaining(now: now)
         render(animate: true)
     }
+    @objc private func openRecognizeMePrefPane() {
+        if !recognizeMe.openPrefPane() {
+            openRecognizeMeSetup()
+        }
+    }
     @objc private func openRecognizeMeSetup() {
         if !recognizeMe.openSetup() {
             submit(Activity(id: "rm-missing", kind: .face, title: "未找到 RecognizeMe.app", detail: "請確認已安裝至 /Applications/RecognizeMe.app", ttl: 4))
@@ -636,7 +656,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
     @objc private func previewFaceID() {
         recognizeMe.runPreviewSequence { [weak self] event in
-            self?.handleFaceEvent(event)
+            self?.handleFaceEvent(event, isPreview: true)
         }
     }
     @objc private func openPreferences() {
@@ -697,9 +717,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         showShelf = false
         expanded = false
         updateDisplay()
-        if activeFaceEvent != nil && now >= activeFaceExpiry {
+        if (activeFaceEvent != nil || hiddenForFaceEnrollment) && now >= activeFaceExpiry {
             activeFaceEvent = nil
             activeFaceExpiry = 0
+            hiddenForFaceEnrollment = false
             if autoExpandedForFace {
                 expanded = false
                 autoExpandedForFace = false
@@ -721,9 +742,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             stopTimerAlarm()
             store.remove("timer-done")
             updateDisplay()
-        if activeFaceEvent != nil && now >= activeFaceExpiry {
+        if (activeFaceEvent != nil || hiddenForFaceEnrollment) && now >= activeFaceExpiry {
             activeFaceEvent = nil
             activeFaceExpiry = 0
+            hiddenForFaceEnrollment = false
             if autoExpandedForFace {
                 expanded = false
                 autoExpandedForFace = false
@@ -804,7 +826,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private func render(animate: Bool) {
-        guard sessionActive, !hiddenByUser else { panel.orderOut(nil); return }
+        guard sessionActive, !hiddenByUser, !hiddenForFaceEnrollment else { panel.orderOut(nil); return }
         let screens = NSScreen.screens
         let displays = screens.compactMap { screen in
             displayID(screen).map {

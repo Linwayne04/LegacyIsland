@@ -126,13 +126,18 @@ private struct PreferencesView: View {
                 Button("重新整理") { refreshStatuses() }
             }
             HStack(spacing: 8) {
-                Button("開啟設定／註冊人臉") {
+                Button("系統偏好設定面板") {
+                    _ = recognizeMe.openPrefPane()
+                }
+                .disabled(!recognizeMe.isPrefPaneInstalled)
+
+                Button("設定／註冊人臉") {
                     _ = recognizeMe.openSetup()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { refreshStatuses() }
                 }
                 .disabled(!rmInstalled)
 
-                Button(rmRunning ? "停止背景服務" : "啟動背景服務") {
+                Button(rmRunning ? "停止服務" : "啟動服務") {
                     if rmRunning {
                         recognizeMe.stopAgent()
                     } else {
@@ -142,7 +147,7 @@ private struct PreferencesView: View {
                 }
                 .disabled(!rmInstalled)
 
-                Button("預覽靈動島 Face ID") {
+                Button("預覽動效") {
                     onPreviewFaceID()
                 }
             }

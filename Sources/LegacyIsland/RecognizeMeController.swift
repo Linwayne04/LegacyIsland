@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Darwin
 import Foundation
 import IslandCore
 
@@ -21,7 +22,32 @@ final class RecognizeMeController {
         }
     }
 
+    var installedPrefPaneURL: URL? {
+        let baseHome: String
+        if geteuid() == 0, let console = consoleUserHome() {
+            baseHome = console
+        } else {
+            baseHome = NSHomeDirectory()
+        }
+        let candidates: [URL] = [
+            URL(fileURLWithPath: "/Library/PreferencePanes/RecognizeMe.prefPane"),
+            URL(fileURLWithPath: (baseHome as NSString).appendingPathComponent("Library/PreferencePanes/RecognizeMe.prefPane")),
+            Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("RecognizeMe.prefPane")
+        ]
+        let fm = FileManager.default
+        return candidates.first { fm.fileExists(atPath: $0.path) }
+    }
+
+    private func consoleUserHome() -> String? {
+        var st = stat()
+        guard stat("/dev/console", &st) == 0,
+              let pw = getpwuid(st.st_uid),
+              let dir = pw.pointee.pw_dir else { return nil }
+        return String(cString: dir)
+    }
+
     var isInstalled: Bool { installedAppURL != nil }
+    var isPrefPaneInstalled: Bool { installedPrefPaneURL != nil }
 
     var isRunning: Bool {
         NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == Self.bundleIdentifier }
@@ -48,6 +74,12 @@ final class RecognizeMeController {
     func startBackgroundAgent() -> Bool {
         if isRunning { return true }
         return launch(arguments: ["--background"])
+    }
+
+    @discardableResult
+    func openPrefPane() -> Bool {
+        guard let url = installedPrefPaneURL else { return false }
+        return NSWorkspace.shared.open(url)
     }
 
     @discardableResult
