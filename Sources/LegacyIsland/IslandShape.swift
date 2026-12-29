@@ -69,7 +69,9 @@ struct IslandShape: Shape {
         }
         guard body.width > 0, body.height > 0 else { return Path() }
         let progress = min(1, max(0, (body.height - 32) / 58))
-        let bottom = min(22, body.height / 2, body.width / 2)
+        // 展開卡片依高度放大連續圓角半徑（貼近 iPhone 靈動島展開圓潤比例），收合時自動成為完整半圓膠囊。
+        let maxRadius: CGFloat = notchWidth == nil ? max(22, min(34, body.height * 0.34)) : 22
+        let bottom = min(maxRadius, body.height / 2, body.width / 2)
         // 頂角先由外凸收為直角，再轉為向外的反向弧。
         let flare = notchWidth == nil ? 0 : max(0, progress * 2 - 1)
         let top = notchWidth == nil ? bottom : bottom * max(0, 1 - progress * 2)

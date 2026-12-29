@@ -109,11 +109,19 @@ final class DisplayPlacementTests: XCTestCase {
         let hidden = IslandPlacement.topCenteredLayout(in: t450, expanded: false, hasActivity: false, leftMenuMaxX: 690)!
         XCTAssertTrue(hidden.hiddenForLeftMenu)
 
-        // 使用者主動展開時仍顯示，頂邊對齊 y = 808。
+        // 音樂收合態：僅左側封面＋右側波形，依 iPhone 比例為 152 pt 寬並置中。
+        let musicCompact = IslandPlacement.topCenteredLayout(in: t450, expanded: false, mode: .music, leftMenuMaxX: 500)!
+        XCTAssertEqual(musicCompact.frame, CGRect(x: 644, y: 787, width: 152, height: 21))
+
+        // 音樂展開態：316 × 128，提供足夠空間避免圓角被裁切。
+        let musicExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .music, leftMenuMaxX: 500)!
+        XCTAssertEqual(musicExpanded.frame, CGRect(x: 562, y: 680, width: 316, height: 128))
+
+        // 使用者主動展開活動時仍顯示，頂邊對齊 y = 808。
         let expanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, hasActivity: true, secondaryCount: 1, leftMenuMaxX: 690)!
         XCTAssertFalse(expanded.hiddenForLeftMenu)
         XCTAssertEqual(expanded.frame.maxY, 808)
-        XCTAssertEqual(expanded.frame.width, 300)
-        XCTAssertEqual(expanded.frame.height, 114)
+        XCTAssertEqual(expanded.frame.width, 316)
+        XCTAssertEqual(expanded.frame.height, 132)
     }
 }

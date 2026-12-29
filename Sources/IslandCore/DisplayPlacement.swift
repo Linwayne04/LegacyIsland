@@ -25,6 +25,13 @@ public struct IslandDisplay: Equatable {
     }
 }
 
+// 頂部居中膠囊的內容形態，用於依比例決定收合與展開尺寸。
+public enum TopCapsuleMode: Equatable {
+    case idle
+    case music
+    case activity
+}
+
 // 頂部居中膠囊的避讓計算結果。
 public struct TopCapsuleLayout: Equatable {
     public let frame: CGRect
@@ -83,11 +90,12 @@ public enum IslandPlacement {
     }
 
     // 無原生瀏海螢幕的「最頂居中＋左側選單自動避讓」佈局：
-    // 收合時嵌在選單列正中央；若前景 App 左側選單延伸接近中央，先自動縮窄，若仍會碰撞則自動隱藏。
+    // 收合時嵌在選單列正中央（依 iPhone 靈動島比例：閒置 100 pt、音樂 152 pt、活動 210 pt）；
+    // 展開時提供充裕高度與圓角空間避免裁切；若前景 App 左側選單延伸接近中央，先自動縮窄，仍會碰撞則暫時隱藏。
     public static func topCenteredLayout(
         in display: IslandDisplay,
         expanded: Bool,
-        hasActivity: Bool,
+        mode: TopCapsuleMode,
         secondaryCount: Int = 0,
         leftMenuMaxX: CGFloat? = nil
     ) -> TopCapsuleLayout? {
@@ -100,12 +108,39 @@ public enum IslandPlacement {
         let bottomGap: CGFloat = 2
         // 收合高度依實際選單列高度上下各留 2 pt（標準 24–25 pt 選單列約 20–21 pt，大選單列約 26–27 pt）。
         let collapsedHeight: CGFloat = barHeight >= 22 ? max(18, barHeight - topGap - bottomGap) : 20
-        let height = min(screen.height, expanded ? 90 + CGFloat(min(2, max(0, secondaryCount))) * 24 : collapsedHeight)
-        let targetWidth = min(screen.width, expanded ? 300 : (hasActivity ? 250 : 100))
+
+        let targetWidth: CGFloat
+        let targetHeight: CGFloat
+        if expanded {
+            switch mode {
+            case .idle:
+                targetWidth = 240
+                targetHeight = 84
+            case .music:
+                targetWidth = 316
+                targetHeight = 128
+            case .activity:
+                targetWidth = 316
+                targetHeight = 108 + CGFloat(min(2, max(0, secondaryCount))) * 24
+            }
+        } else {
+            targetHeight = collapsedHeight
+            switch mode {
+            case .idle:
+                targetWidth = 100
+            case .music:
+                targetWidth = 152
+            case .activity:
+                targetWidth = 210
+            }
+        }
+
+        let height = min(screen.height, targetHeight)
+        let clampedTargetWidth = min(screen.width, targetWidth)
 
         let leftMargin: CGFloat = 8
         let minCompactWidth: CGFloat = 56
-        var finalWidth = targetWidth
+        var finalWidth = clampedTargetWidth
         var hidden = false
         var compacted = false
 
@@ -113,7 +148,7 @@ public enum IslandPlacement {
             let availableWidth = floor((screen.midX - (leftMax + leftMargin)) * 2)
             if availableWidth < minCompactWidth {
                 hidden = true
-            } else if availableWidth < targetWidth {
+            } else if availableWidth < clampedTargetWidth {
                 finalWidth = availableWidth
                 compacted = true
             }
@@ -125,6 +160,22 @@ public enum IslandPlacement {
             frame: CGRect(x: x, y: y, width: finalWidth, height: height),
             hiddenForLeftMenu: hidden,
             compactedForLeftMenu: compacted
+        )
+    }
+
+    public static func topCenteredLayout(
+        in display: IslandDisplay,
+        expanded: Bool,
+        hasActivity: Bool,
+        secondaryCount: Int = 0,
+        leftMenuMaxX: CGFloat? = nil
+    ) -> TopCapsuleLayout? {
+        topCenteredLayout(
+            in: display,
+            expanded: expanded,
+            mode: hasActivity ? .activity : .idle,
+            secondaryCount: secondaryCount,
+            leftMenuMaxX: leftMenuMaxX
         )
     }
 }

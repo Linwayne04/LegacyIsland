@@ -184,42 +184,48 @@ struct IslandView: View {
     @ViewBuilder
     private func nowPlayingContent(_ np: NowPlayingState) -> some View {
         if expanded {
-            HStack(spacing: 10) {
-                artworkThumb(np.artworkData, size: 38)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(np.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    if !np.artist.isEmpty {
-                        Text(np.artist).font(.system(size: 11)).foregroundColor(.white.opacity(0.7)).lineLimit(1)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    artworkThumb(np.artworkData, size: 42)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(np.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                        if !np.artist.isEmpty {
+                            Text(np.artist).font(.system(size: 11)).foregroundColor(.white.opacity(0.68)).lineLimit(1)
+                        }
                     }
+                    Spacer(minLength: 0)
+                    WaveformView(active: np.isPlaying)
+                    privacyDots
                 }
-                Spacer(minLength: 0)
-                WaveformView(active: np.isPlaying)
-                privacyDots
+                if let p = np.progress {
+                    ProgressView(value: p)
+                        .progressViewStyle(LinearProgressViewStyle(tint: .white))
+                        .scaleEffect(x: 1, y: 0.75, anchor: .center)
+                }
+                HStack(spacing: 30) {
+                    Spacer(minLength: 0)
+                    Button(action: onPrevious) {
+                        Image(systemName: "backward.fill").font(.system(size: 14))
+                    }.buttonStyle(.plain)
+                    Button(action: onPlayPause) {
+                        Image(systemName: np.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 17))
+                    }.buttonStyle(.plain)
+                    Button(action: onNext) {
+                        Image(systemName: "forward.fill").font(.system(size: 14))
+                    }.buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                }
+                .foregroundColor(.white)
             }
-            if let p = np.progress {
-                ProgressView(value: p).progressViewStyle(LinearProgressViewStyle(tint: .white))
-            }
-            HStack(spacing: 26) {
-                Spacer(minLength: 0)
-                Button(action: onPrevious) {
-                    Image(systemName: "backward.fill").font(.system(size: 13))
-                }.buttonStyle(.plain)
-                Button(action: onPlayPause) {
-                    Image(systemName: np.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 15))
-                }.buttonStyle(.plain)
-                Button(action: onNext) {
-                    Image(systemName: "forward.fill").font(.system(size: 13))
-                }.buttonStyle(.plain)
-                Spacer(minLength: 0)
-            }
-            .foregroundColor(.white)
         } else {
-            HStack(spacing: 7) {
+            // 參照 iPhone 靈動島音樂收合態：左側小專輯封面、中央留黑、右側動態波形（不硬塞歌名）。
+            HStack(spacing: 0) {
                 artworkThumb(np.artworkData, size: 15)
-                Text(np.title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
-                Spacer(minLength: 0)
-                WaveformView(active: np.isPlaying)
-                privacyDots
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    WaveformView(active: np.isPlaying)
+                    privacyDots
+                }
             }
         }
     }
@@ -246,22 +252,28 @@ struct IslandView: View {
     var body: some View {
         let shape = IslandShape(notchWidth: notchWidth)
         let fillColor: Color = notchWidth == nil ? Color(red: 0.035, green: 0.035, blue: 0.045) : .black
-        let hPad: CGFloat = 12 + (attached && expanded ? IslandPlacement.flareWidth : 0)
-        VStack(alignment: .leading, spacing: 8) {
-            if let item = activity {
-                activityContent(item)
-            } else if let np = nowPlaying {
-                nowPlayingContent(np)
-            } else {
-                idleContent
+        let isCompactMusic = !expanded && activity == nil && nowPlaying != nil
+        let baseHPad: CGFloat = expanded ? 18 : (isCompactMusic ? 7 : 12)
+        let hPad: CGFloat = baseHPad + (attached && expanded ? IslandPlacement.flareWidth : 0)
+        // 使用 ZStack 讓底層外形嚴格貼合視窗邊界，避免內容較高時把背景圓角撐出視窗遭裁切。
+        ZStack {
+            shape.fill(fillColor)
+            VStack(alignment: .leading, spacing: 8) {
+                if let item = activity {
+                    activityContent(item)
+                } else if let np = nowPlaying {
+                    nowPlayingContent(np)
+                } else {
+                    idleContent
+                }
             }
+            .padding(.horizontal, hPad)
+            .padding(.vertical, expanded ? 14 : 0)
+            .padding(.top, attached ? IslandPlacement.neckHeight : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
-        .padding(.horizontal, hPad)
-        .padding(.vertical, expanded ? 7 : 0)
-        .padding(.top, attached ? IslandPlacement.neckHeight : 0)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundColor(.white)
-        .background(shape.fill(fillColor))
         // 縮小過程中，文字不得超出外形。
         .clipShape(shape)
         .contentShape(shape)
@@ -339,8 +351,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             onPlayPause: { [weak self] in self?.nowPlayingMonitor?.togglePlayPause() },
             onNext: { [weak self] in self?.nowPlayingMonitor?.nextTrack() }
         ))
-        // 經一般 NSView 承載，避免 SwiftUI 內容的最小尺寸反過來撐高視窗。
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 110, height: 32))
+        // 經一般 NSView 承載，避免 SwiftUI 內容的最小尺寸反過來撐高視窗，且關閉多餘裁切避免動畫時削去圓角。
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
+        container.wantsLayer = true
+        container.layer?.masksToBounds = false
         host.frame = container.bounds; host.autoresizingMask = [.width, .height]
         container.addSubview(host)
         panel.contentView = container
@@ -505,6 +519,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         else { panel.orderOut(nil); return }
 
         let hasLiveContent = !displayed.isEmpty || nowPlaying != nil
+        let capsuleMode: TopCapsuleMode = !displayed.isEmpty ? .activity : (nowPlaying != nil ? .music : .idle)
         let targetFrame: CGRect
         if display.notch == nil && topMenuBarMode {
             let leftMax = leftMenuMonitor.frontmostMenuMaxX(in: display.screenFrame)
@@ -512,7 +527,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             guard let layout = IslandPlacement.topCenteredLayout(
                 in: display,
                 expanded: expanded,
-                hasActivity: hasLiveContent,
+                mode: capsuleMode,
                 secondaryCount: max(0, displayed.count - 1),
                 leftMenuMaxX: leftMax
             ) else { panel.orderOut(nil); return }
