@@ -8,17 +8,34 @@ import Foundation
 public struct IslandDisplay: Equatable {
     public let id: UInt32
     public let visibleFrame: CGRect
+    // 完整螢幕範圍（全域座標）；未提供時以 visibleFrame 取代。
+    public let screenFrame: CGRect
     // 系統回報的原生保留區（全域座標）；沒有瀏海的顯示器為 nil。
     public let notch: CGRect?
-    public init(id: UInt32, visibleFrame: CGRect, notch: CGRect? = nil) {
+    public init(id: UInt32, visibleFrame: CGRect, screenFrame: CGRect? = nil, notch: CGRect? = nil) {
         self.id = id
         self.visibleFrame = visibleFrame
+        self.screenFrame = screenFrame ?? visibleFrame
         self.notch = notch
     }
     public var usable: Bool {
         let f = visibleFrame
         return [f.origin.x, f.origin.y, f.width, f.height, f.maxX, f.maxY].allSatisfy(\.isFinite)
             && f.width > 0 && f.height > 0
+    }
+}
+
+// 頂部居中膠囊的避讓計算結果。
+public struct TopCapsuleLayout: Equatable {
+    public let frame: CGRect
+    // 左側 App 選單已伸入中央區域時設為 true，通知介面暫時隱藏膠囊。
+    public let hiddenForLeftMenu: Bool
+    // 左側 App 選單接近中央時，膠囊是否已自動縮窄。
+    public let compactedForLeftMenu: Bool
+    public init(frame: CGRect, hiddenForLeftMenu: Bool, compactedForLeftMenu: Bool) {
+        self.frame = frame
+        self.hiddenForLeftMenu = hiddenForLeftMenu
+        self.compactedForLeftMenu = compactedForLeftMenu
     }
 }
 
@@ -63,5 +80,51 @@ public enum IslandPlacement {
         }
         let topGap = min(5, max(0, visible.height - height))
         return CGRect(x: visible.midX - width / 2, y: visible.maxY - height - topGap, width: width, height: height)
+    }
+
+    // 無原生瀏海螢幕的「最頂居中＋左側選單自動避讓」佈局：
+    // 收合時嵌在選單列正中央；若前景 App 左側選單延伸接近中央，先自動縮窄，若仍會碰撞則自動隱藏。
+    public static func topCenteredLayout(
+        in display: IslandDisplay,
+        expanded: Bool,
+        hasActivity: Bool,
+        secondaryCount: Int = 0,
+        leftMenuMaxX: CGFloat? = nil
+    ) -> TopCapsuleLayout? {
+        guard display.usable else { return nil }
+        let screen = display.screenFrame
+        guard screen.width > 0, screen.height > 0 else { return nil }
+
+        let barHeight = max(0, screen.maxY - display.visibleFrame.maxY)
+        let topGap: CGFloat = 2
+        let bottomGap: CGFloat = 2
+        // 收合高度依實際選單列高度上下各留 2 pt（標準 24–25 pt 選單列約 20–21 pt，大選單列約 26–27 pt）。
+        let collapsedHeight: CGFloat = barHeight >= 22 ? max(18, barHeight - topGap - bottomGap) : 20
+        let height = min(screen.height, expanded ? 90 + CGFloat(min(2, max(0, secondaryCount))) * 24 : collapsedHeight)
+        let targetWidth = min(screen.width, expanded ? 300 : (hasActivity ? 250 : 100))
+
+        let leftMargin: CGFloat = 8
+        let minCompactWidth: CGFloat = 56
+        var finalWidth = targetWidth
+        var hidden = false
+        var compacted = false
+
+        if !expanded, let leftMax = leftMenuMaxX, leftMax.isFinite {
+            let availableWidth = floor((screen.midX - (leftMax + leftMargin)) * 2)
+            if availableWidth < minCompactWidth {
+                hidden = true
+            } else if availableWidth < targetWidth {
+                finalWidth = availableWidth
+                compacted = true
+            }
+        }
+
+        let x = (screen.midX - finalWidth / 2).rounded()
+        let y = screen.maxY - height - topGap
+        return TopCapsuleLayout(
+            frame: CGRect(x: x, y: y, width: finalWidth, height: height),
+            hiddenForLeftMenu: hidden,
+            compactedForLeftMenu: compacted
+        )
     }
 }

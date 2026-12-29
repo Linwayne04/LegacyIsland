@@ -84,4 +84,36 @@ final class DisplayPlacementTests: XCTestCase {
         let d = IslandDisplay(id: 6, visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 774), notch: gap)
         XCTAssertEqual(IslandPlacement.frame(in: d, expanded: false, hasActivity: true)?.midX, 700.5)
     }
+
+    // T450 無原生瀏海：最頂居中與左側選單自動縮窄／隱藏避讓。
+    func testTopCenteredPlacementAndLeftMenuAvoidance() {
+        let t450 = IslandDisplay(
+            id: 7,
+            visibleFrame: CGRect(x: 0, y: 78, width: 1440, height: 707),
+            screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 810)
+        )
+        // 無碰撞：完整 100 × 21（barHeight=25，上下各留 2 pt），水平置中於 720。
+        let normal = IslandPlacement.topCenteredLayout(in: t450, expanded: false, hasActivity: false, leftMenuMaxX: 500)!
+        XCTAssertFalse(normal.hiddenForLeftMenu)
+        XCTAssertFalse(normal.compactedForLeftMenu)
+        XCTAssertEqual(normal.frame, CGRect(x: 670, y: 787, width: 100, height: 21))
+
+        // 左側選單延伸到 676（距中心 44，扣 8 pt 邊距後可用寬度 72）：自動縮窄並維持置中。
+        let compact = IslandPlacement.topCenteredLayout(in: t450, expanded: false, hasActivity: false, leftMenuMaxX: 676)!
+        XCTAssertFalse(compact.hiddenForLeftMenu)
+        XCTAssertTrue(compact.compactedForLeftMenu)
+        XCTAssertEqual(compact.frame.width, 72)
+        XCTAssertEqual(compact.frame.midX, 720)
+
+        // 左側選單延伸到 690（可用寬度 44 < 56）：自動隱藏。
+        let hidden = IslandPlacement.topCenteredLayout(in: t450, expanded: false, hasActivity: false, leftMenuMaxX: 690)!
+        XCTAssertTrue(hidden.hiddenForLeftMenu)
+
+        // 使用者主動展開時仍顯示，頂邊對齊 y = 808。
+        let expanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, hasActivity: true, secondaryCount: 1, leftMenuMaxX: 690)!
+        XCTAssertFalse(expanded.hiddenForLeftMenu)
+        XCTAssertEqual(expanded.frame.maxY, 808)
+        XCTAssertEqual(expanded.frame.width, 300)
+        XCTAssertEqual(expanded.frame.height, 114)
+    }
 }

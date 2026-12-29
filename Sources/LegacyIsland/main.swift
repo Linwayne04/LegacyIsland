@@ -44,10 +44,45 @@ final class FixedSpace {
     }
 }
 
+// 音樂播放動態波形（4 條高低律動音訊條）；系統啟用「減少動態效果」時維持靜態。
+struct WaveformView: View {
+    let active: Bool
+    @State private var phase = false
+
+    var body: some View {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        HStack(spacing: 2) {
+            ForEach(0..<4, id: \.self) { idx in
+                let heights: [CGFloat] = active
+                    ? (phase ? [4, 11, 6, 10] : [10, 5, 12, 4])
+                    : [4, 4, 4, 4]
+                Capsule()
+                    .fill(Color.white.opacity(active ? 0.9 : 0.45))
+                    .frame(width: 2, height: heights[idx])
+                    .animation(
+                        active && !reduceMotion
+                            ? Animation.easeInOut(duration: 0.36 + Double(idx) * 0.08).repeatForever(autoreverses: true)
+                            : .default,
+                        value: phase
+                    )
+            }
+        }
+        .frame(height: 12)
+        .onAppear {
+            if active && !reduceMotion { phase = true }
+        }
+        .onChange(of: active) { playing in
+            phase = playing && !reduceMotion
+        }
+    }
+}
+
 struct IslandView: View {
     let activities: [Activity]
     private var activity: Activity? { activities.first }
     private var secondaryCount: Int { max(0, activities.count - 1) }
+    let nowPlaying: NowPlayingState?
+    let privacy: PrivacyState
     let expanded: Bool
     // 閒置面板位於實體瀏海後方時不畫指示點。
     var insideNotch = false
@@ -55,16 +90,31 @@ struct IslandView: View {
     var notchWidth: CGFloat?
     private var attached: Bool { notchWidth != nil && !insideNotch }
     let toggle: () -> Void
+    let onPrevious: () -> Void
+    let onPlayPause: () -> Void
+    let onNext: () -> Void
     // 展開內容合併成一段朗讀文字，與畫面顯示的項目一致。
     private var spokenDetail: String {
-        guard let item = activity else { return "目前沒有活動" }
-        var parts: [String] = []
-        if let p = item.progress { parts.append("\(Int(p * 100))%") }
-        if expanded {
-            if !item.detail.isEmpty { parts.append(item.detail) }
-            parts += activities.dropFirst().prefix(2).map(\.title)
-        } else if secondaryCount > 0 { parts.append("另有 \(secondaryCount) 項活動") }
-        return parts.joined(separator: "，")
+        if let item = activity {
+            var parts: [String] = []
+            if let p = item.progress { parts.append("\(Int(p * 100))%") }
+            if expanded {
+                if !item.detail.isEmpty { parts.append(item.detail) }
+                parts += activities.dropFirst().prefix(2).map(\.title)
+            } else if secondaryCount > 0 { parts.append("另有 \(secondaryCount) 項活動") }
+            return parts.joined(separator: "，")
+        }
+        if let np = nowPlaying {
+            let state = np.isPlaying ? "播放中" : "已暫停"
+            return np.artist.isEmpty ? "\(np.title)，\(state)" : "\(np.title) · \(np.artist)，\(state)"
+        }
+        if privacy.anyActive {
+            var active: [String] = []
+            if privacy.cameraActive { active.append("攝影機使用中") }
+            if privacy.microphoneActive { active.append("麥克風使用中") }
+            return active.joined(separator: "，")
+        }
+        return "目前沒有活動"
     }
     private func symbol(for kind: ActivityKind?) -> String {
         switch kind {
@@ -77,51 +127,148 @@ struct IslandView: View {
         case nil: return "circle.fill"
         }
     }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let item = activity {
-                HStack(spacing: 9) {
-                    Image(systemName: symbol(for: item.kind)).font(.system(size: 17, weight: .medium)).foregroundColor(.white.opacity(0.9))
-                    Text(item.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Spacer(minLength: 0)
-                    if secondaryCount > 0 { Text("+\(secondaryCount)").font(.system(size: 10, weight: .medium)).foregroundColor(.white.opacity(0.7)) }
-                    if let p = item.progress { Text("\(Int(p * 100))%").font(.system(size: 11, design: .monospaced)).foregroundColor(.white.opacity(0.75)) }
+    @ViewBuilder
+    private var privacyDots: some View {
+        if privacy.anyActive {
+            HStack(spacing: 3) {
+                if privacy.cameraActive {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
                 }
-                if expanded {
-                    Text(item.detail.isEmpty ? "活動進行中" : item.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.75)).lineLimit(2)
-                    if let p = item.progress { ProgressView(value: p).progressViewStyle(LinearProgressViewStyle(tint: .white)) }
-                    // 次要活動只顯示摘要，不建立額外視窗或執行後端任務。
-                    ForEach(Array(activities.dropFirst().prefix(2)), id: \.id) { secondary in
-                        HStack(spacing: 6) {
-                            Image(systemName: symbol(for: secondary.kind)).font(.system(size: 10))
-                            Text(secondary.title).font(.system(size: 11)).lineLimit(1)
-                            Spacer(minLength: 0)
-                        }.foregroundColor(.white.opacity(0.65))
-                    }
+                if privacy.microphoneActive {
+                    Circle().fill(Color.orange).frame(width: 6, height: 6)
                 }
-            } else {
-                HStack(spacing: 5) {
-                    Spacer(minLength: 0)
-                    if !insideNotch { Circle().fill(Color.white.opacity(0.24)).frame(width: 7, height: 7) }
-                    if expanded { Text("LegacyIsland").font(.system(size: 12, weight: .medium)) }
-                    Spacer(minLength: 0)
-                }
-                if expanded { Text("目前沒有活動").font(.system(size: 11)).foregroundColor(.white.opacity(0.7)).frame(maxWidth: .infinity, alignment: .center) }
             }
         }
-        .padding(.horizontal, 14 + (attached && expanded ? IslandPlacement.flareWidth : 0))
+    }
+    @ViewBuilder
+    private func artworkThumb(_ data: Data?, size: CGFloat) -> some View {
+        if let data = data, let img = NSImage(data: data) {
+            Image(nsImage: img)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size > 20 ? 8 : 4, style: .continuous))
+        } else {
+            Image(systemName: "music.note")
+                .font(.system(size: size > 20 ? 18 : 11, weight: .semibold))
+                .foregroundColor(.white.opacity(0.9))
+                .frame(width: size, height: size)
+                .background(Color.white.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: size > 20 ? 8 : 4, style: .continuous))
+        }
+    }
+    @ViewBuilder
+    private func activityContent(_ item: Activity) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol(for: item.kind)).font(.system(size: 14, weight: .medium)).foregroundColor(.white.opacity(0.9))
+            Text(item.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+            Spacer(minLength: 0)
+            if secondaryCount > 0 { Text("+\(secondaryCount)").font(.system(size: 10, weight: .medium)).foregroundColor(.white.opacity(0.7)) }
+            if let p = item.progress { Text("\(Int(p * 100))%").font(.system(size: 11, design: .monospaced)).foregroundColor(.white.opacity(0.75)) }
+            privacyDots
+        }
+        if expanded {
+            Text(item.detail.isEmpty ? "活動進行中" : item.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.75)).lineLimit(2)
+            if let p = item.progress { ProgressView(value: p).progressViewStyle(LinearProgressViewStyle(tint: .white)) }
+            // 次要活動只顯示摘要，不建立額外視窗或執行後端任務。
+            ForEach(Array(activities.dropFirst().prefix(2)), id: \.id) { secondary in
+                HStack(spacing: 6) {
+                    Image(systemName: symbol(for: secondary.kind)).font(.system(size: 10))
+                    Text(secondary.title).font(.system(size: 11)).lineLimit(1)
+                    Spacer(minLength: 0)
+                }.foregroundColor(.white.opacity(0.65))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func nowPlayingContent(_ np: NowPlayingState) -> some View {
+        if expanded {
+            HStack(spacing: 10) {
+                artworkThumb(np.artworkData, size: 38)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(np.title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    if !np.artist.isEmpty {
+                        Text(np.artist).font(.system(size: 11)).foregroundColor(.white.opacity(0.7)).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                WaveformView(active: np.isPlaying)
+                privacyDots
+            }
+            if let p = np.progress {
+                ProgressView(value: p).progressViewStyle(LinearProgressViewStyle(tint: .white))
+            }
+            HStack(spacing: 26) {
+                Spacer(minLength: 0)
+                Button(action: onPrevious) {
+                    Image(systemName: "backward.fill").font(.system(size: 13))
+                }.buttonStyle(.plain)
+                Button(action: onPlayPause) {
+                    Image(systemName: np.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 15))
+                }.buttonStyle(.plain)
+                Button(action: onNext) {
+                    Image(systemName: "forward.fill").font(.system(size: 13))
+                }.buttonStyle(.plain)
+                Spacer(minLength: 0)
+            }
+            .foregroundColor(.white)
+        } else {
+            HStack(spacing: 7) {
+                artworkThumb(np.artworkData, size: 15)
+                Text(np.title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                Spacer(minLength: 0)
+                WaveformView(active: np.isPlaying)
+                privacyDots
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var idleContent: some View {
+        HStack(spacing: 6) {
+            Spacer(minLength: 0)
+            if !insideNotch && !privacy.anyActive {
+                Circle().fill(Color.white.opacity(0.24)).frame(width: 6, height: 6)
+            }
+            if expanded { Text("LegacyIsland").font(.system(size: 12, weight: .medium)) }
+            privacyDots
+            Spacer(minLength: 0)
+        }
+        if expanded {
+            Text(privacy.anyActive ? spokenDetail : "目前沒有活動")
+                .font(.system(size: 11))
+                .foregroundColor(.white.opacity(0.7))
+                .frame(maxWidth: .infinity, alignment: .center)
+        }
+    }
+
+    var body: some View {
+        let shape = IslandShape(notchWidth: notchWidth)
+        let fillColor: Color = notchWidth == nil ? Color(red: 0.035, green: 0.035, blue: 0.045) : .black
+        let hPad: CGFloat = 12 + (attached && expanded ? IslandPlacement.flareWidth : 0)
+        VStack(alignment: .leading, spacing: 8) {
+            if let item = activity {
+                activityContent(item)
+            } else if let np = nowPlaying {
+                nowPlayingContent(np)
+            } else {
+                idleContent
+            }
+        }
+        .padding(.horizontal, hPad)
         .padding(.vertical, expanded ? 7 : 0)
         .padding(.top, attached ? IslandPlacement.neckHeight : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .foregroundColor(.white)
-        .background(IslandShape(notchWidth: notchWidth).fill(notchWidth == nil ? Color(red: 0.035, green: 0.035, blue: 0.045) : .black))
+        .background(shape.fill(fillColor))
         // 縮小過程中，文字不得超出外形。
-        .clipShape(IslandShape(notchWidth: notchWidth))
-        .contentShape(IslandShape(notchWidth: notchWidth))
+        .clipShape(shape)
+        .contentShape(shape)
         .onTapGesture(perform: toggle)
         // onTapGesture 不會提供輔助使用動作，須另外宣告，VoiceOver 才能展開或收合。
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(activity?.title ?? "LegacyIsland")
+        .accessibilityLabel(activity?.title ?? nowPlaying?.title ?? "LegacyIsland")
         .accessibilityValue(spokenDetail)
         .accessibilityHint(expanded ? "收合" : "展開")
         .accessibilityAddTraits(.isButton)
@@ -149,10 +296,16 @@ struct BatteryState: Equatable {
 final class Controller: NSObject, NSApplicationDelegate {
     private var store = ActivityStore()
     private var displayed: [Activity] = []
+    private var nowPlaying: NowPlayingState?
+    private var privacy: PrivacyState = .inactive
     private var expanded = false
     private var panel: IslandPanel!
     private var host: NSHostingView<IslandView>!
     private var status: NSStatusItem!
+    private var rightCollapser: RightMenuBarCollapser!
+    private let leftMenuMonitor = LeftMenuMonitor()
+    private let privacyMonitor = PrivacyMonitor()
+    private var nowPlayingMonitor: NowPlayingMonitor!
     private let fixedSpace = FixedSpace()
     private var timer: Timer?
     private var battery: BatteryState?
@@ -161,6 +314,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var sleeping = false
     private var foregroundSession = true
     private var hiddenByUser = false
+    // 無原生瀏海螢幕預設啟用「最頂居中（選單列內）＋左右避讓」模式。
+    private var topMenuBarMode = true
+    private var lastLeftMenuMaxX: CGFloat?
     // 僅在系統主要顯示器暫時無法匹配時使用上一個有效 ID。
     private var lastDisplayID: UInt32?
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -169,15 +325,33 @@ final class Controller: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         panel = IslandPanel(contentRect: NSRect(x: 0, y: 0, width: 110, height: 32), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
-        panel.level = .statusBar; panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
+        // 高於系統選單列（statusWindow = 25）一層，讓膠囊可穩固嵌在最頂端中央。
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+        panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-        host = NSHostingView(rootView: IslandView(activities: [], expanded: false, toggle: { [weak self] in self?.toggle() }))
+        host = NSHostingView(rootView: IslandView(
+            activities: [],
+            nowPlaying: nil,
+            privacy: .inactive,
+            expanded: false,
+            toggle: { [weak self] in self?.toggle() },
+            onPrevious: { [weak self] in self?.nowPlayingMonitor?.previousTrack() },
+            onPlayPause: { [weak self] in self?.nowPlayingMonitor?.togglePlayPause() },
+            onNext: { [weak self] in self?.nowPlayingMonitor?.nextTrack() }
+        ))
         // 經一般 NSView 承載，避免 SwiftUI 內容的最小尺寸反過來撐高視窗。
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 110, height: 32))
         host.frame = container.bounds; host.autoresizingMask = [.width, .height]
         container.addSubview(host)
         panel.contentView = container
         setupMenu()
+        rightCollapser = RightMenuBarCollapser()
+        nowPlayingMonitor = NowPlayingMonitor { [weak self] state in
+            guard let self = self else { return }
+            self.nowPlaying = state
+            self.render(animate: true)
+        }
+        privacy = privacyMonitor.read()
         // 外部事件僅作 UI 顯示；認證、密碼與攝影機均不在此程序處理。
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receive(_:)), name: Activity.notification, object: nil, suspensionBehavior: .drop)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(receiveFace(_:)), name: FaceEvent.notification, object: nil, suspensionBehavior: .drop)
@@ -188,6 +362,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         workspace.addObserver(self, selector: #selector(resume(_:)), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
         workspace.addObserver(self, selector: #selector(suspend(_:)), name: NSWorkspace.willSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(resume(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(frontAppChanged(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         battery = BatteryState.read(); lastBatteryPoll = now
         render(animate: false)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
@@ -195,11 +370,15 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
     private func setupMenu() {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        status.autosaveName = "LegacyIsland.Main"
         status.button?.image = NSImage(systemSymbolName: "capsule", accessibilityDescription: "LegacyIsland")
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector) { let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item) }
         add("顯示／隱藏靈動島", #selector(toggleVisibility))
         add("展開／收合", #selector(toggle))
+        add("切換最頂居中模式", #selector(toggleTopMenuBarMode))
+        add("收合／展開右側狀態圖示", #selector(toggleRightCollapse))
+        add("檢查左側選單避讓權限（輔助使用）", #selector(requestAccessibilityPermission))
         add("重新定位至主要顯示器", #selector(moveToMainDisplay))
         menu.addItem(.separator())
         add("示範：人臉掃描（模擬）", #selector(demoFace))
@@ -250,6 +429,20 @@ final class Controller: NSObject, NSApplicationDelegate {
             render(animate: false)
         }
         updateDisplay()
+        // 監測攝影機／麥克風使用狀態，即時更新隱私指示燈。
+        let nextPrivacy = privacyMonitor.read()
+        if nextPrivacy != privacy {
+            privacy = nextPrivacy
+            render(animate: false)
+        }
+        // 定期檢查前景 App 左側選單寬度是否改變（例如切換視窗或文件導致選單增減）。
+        if topMenuBarMode, let screen = NSScreen.main {
+            let nextMaxX = leftMenuMonitor.frontmostMenuMaxX(in: screen.frame)
+            if nextMaxX != lastLeftMenuMaxX {
+                lastLeftMenuMaxX = nextMaxX
+                render(animate: true)
+            }
+        }
         if now - lastBatteryPoll >= 15 {
             lastBatteryPoll = now
             let next = BatteryState.read()
@@ -269,6 +462,23 @@ final class Controller: NSObject, NSApplicationDelegate {
     @objc private func clearActivities() { store.clear(); updateDisplay() }
     @objc private func toggle() { expanded.toggle(); render(animate: true) }
     @objc private func toggleVisibility() { hiddenByUser.toggle(); render(animate: false) }
+    @objc private func toggleTopMenuBarMode() { topMenuBarMode.toggle(); render(animate: true) }
+    @objc private func toggleRightCollapse() { rightCollapser?.toggle() }
+    @objc private func requestAccessibilityPermission() {
+        if leftMenuMonitor.hasPermission {
+            submit(Activity(id: "ax-ok", kind: .system, title: "左側選單避讓已啟用", detail: "已取得輔助使用權限", ttl: 4))
+        } else {
+            leftMenuMonitor.requestPermissionPrompt()
+            submit(Activity(id: "ax-req", kind: .system, title: "請授與輔助使用權限", detail: "授與後可自動偵測左側選單並避讓", ttl: 6))
+        }
+    }
+    @objc private func frontAppChanged(_ note: Notification) {
+        guard sessionActive, topMenuBarMode else { return }
+        if let screen = NSScreen.main {
+            lastLeftMenuMaxX = leftMenuMonitor.frontmostMenuMaxX(in: screen.frame)
+        }
+        render(animate: true)
+    }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func screenChanged(_ note: Notification) { render(animate: false) }
     @objc private func suspend(_ note: Notification) { if note.name == NSWorkspace.willSleepNotification { sleeping = true } else { foregroundSession = false }; sessionActive = false; store.clear(); displayed = []; panel.orderOut(nil) }
@@ -285,19 +495,55 @@ final class Controller: NSObject, NSApplicationDelegate {
         let screens = NSScreen.screens
         let displays = screens.compactMap { screen in
             displayID(screen).map {
-                IslandDisplay(id: $0, visibleFrame: screen.visibleFrame,
+                IslandDisplay(id: $0, visibleFrame: screen.visibleFrame, screenFrame: screen.frame,
                               notch: IslandPlacement.notch(screen: screen.frame, safeTop: screen.safeAreaInsets.top,
                                                            left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea))
             }
         }
         guard let display = IslandPlacement.select(displays, preferred: lastDisplayID,
-                                                    main: CGMainDisplayID()),
-              let frame = IslandPlacement.frame(in: display, expanded: expanded, hasActivity: !displayed.isEmpty, secondaryCount: max(0, displayed.count - 1))
+                                                    main: CGMainDisplayID())
         else { panel.orderOut(nil); return }
+
+        let hasLiveContent = !displayed.isEmpty || nowPlaying != nil
+        let targetFrame: CGRect
+        if display.notch == nil && topMenuBarMode {
+            let leftMax = leftMenuMonitor.frontmostMenuMaxX(in: display.screenFrame)
+            lastLeftMenuMaxX = leftMax
+            guard let layout = IslandPlacement.topCenteredLayout(
+                in: display,
+                expanded: expanded,
+                hasActivity: hasLiveContent,
+                secondaryCount: max(0, displayed.count - 1),
+                leftMenuMaxX: leftMax
+            ) else { panel.orderOut(nil); return }
+            if layout.hiddenForLeftMenu {
+                panel.orderOut(nil)
+                return
+            }
+            targetFrame = layout.frame
+        } else {
+            guard let frame = IslandPlacement.frame(
+                in: display,
+                expanded: expanded,
+                hasActivity: hasLiveContent,
+                secondaryCount: max(0, displayed.count - 1)
+            ) else { panel.orderOut(nil); return }
+            targetFrame = frame
+        }
+        let frame = targetFrame
         lastDisplayID = display.id
-        host.rootView = IslandView(activities: displayed, expanded: expanded,
-                                   insideNotch: display.notch != nil && displayed.isEmpty && !expanded,
-                                   notchWidth: display.notch?.width, toggle: { [weak self] in self?.toggle() })
+        host.rootView = IslandView(
+            activities: displayed,
+            nowPlaying: nowPlaying,
+            privacy: privacy,
+            expanded: expanded,
+            insideNotch: display.notch != nil && !hasLiveContent && !expanded,
+            notchWidth: display.notch?.width,
+            toggle: { [weak self] in self?.toggle() },
+            onPrevious: { [weak self] in self?.nowPlayingMonitor?.previousTrack() },
+            onPlayPause: { [weak self] in self?.nowPlayingMonitor?.togglePlayPause() },
+            onNext: { [weak self] in self?.nowPlayingMonitor?.nextTrack() }
+        )
         // 固定在自建 Space 的視窗不會執行 setFrame(animate:)，須用 animator；不需動畫時以零秒取代進行中的動畫。
         let animated = animate && panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         NSAnimationContext.runAnimationGroup { context in
