@@ -3,7 +3,7 @@ import Foundation
 // 倒數計時器核心狀態機（純邏輯，不依賴 AppKit，可於單元測試驗證）。
 public struct IslandTimer: Equatable {
     public let label: String
-    public let totalDuration: TimeInterval
+    public private(set) var totalDuration: TimeInterval
     private var endTime: TimeInterval?
     private var pausedRemaining: TimeInterval
     public private(set) var isPaused: Bool
@@ -15,6 +15,10 @@ public struct IslandTimer: Equatable {
         self.endTime = now + clamped
         self.pausedRemaining = clamped
         self.isPaused = false
+    }
+
+    public var isPomodoroWork: Bool {
+        label.contains("番茄") && !label.contains("休息")
     }
 
     // 取得目前剩餘秒數（大於等於 0）。
@@ -41,6 +45,19 @@ public struct IslandTimer: Equatable {
             pausedRemaining = remaining(now: now)
             endTime = nil
             isPaused = true
+        }
+    }
+
+    // 延長目前計時器時間（例如點選「+1 分鐘」快速延長，上限 24 小時）。
+    public mutating func extend(by seconds: TimeInterval, now: TimeInterval) {
+        guard seconds.isFinite, seconds > 0 else { return }
+        let added = min(seconds, 86400)
+        totalDuration = min(86400, totalDuration + added)
+        if isPaused {
+            pausedRemaining = min(86400, pausedRemaining + added)
+        } else if let end = endTime {
+            let base = max(now, end)
+            endTime = min(now + 86400, base + added)
         }
     }
 

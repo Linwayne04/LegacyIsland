@@ -117,11 +117,17 @@ final class DisplayPlacementTests: XCTestCase {
         let musicExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .music, leftMenuMaxX: 500)!
         XCTAssertEqual(musicExpanded.frame, CGRect(x: 562, y: 680, width: 316, height: 128))
 
-        // 計時器收合態（160 pt）與展開態（316 × 104）。
+        // 計時器／下載收合態（160 pt）與展開態（316 × 112）。
         let timerCompact = IslandPlacement.topCenteredLayout(in: t450, expanded: false, mode: .timer, leftMenuMaxX: 500)!
         XCTAssertEqual(timerCompact.frame, CGRect(x: 640, y: 787, width: 160, height: 21))
         let timerExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .timer, leftMenuMaxX: 500)!
-        XCTAssertEqual(timerExpanded.frame, CGRect(x: 562, y: 704, width: 316, height: 104))
+        XCTAssertEqual(timerExpanded.frame, CGRect(x: 562, y: 696, width: 316, height: 112))
+
+        // 剪貼簿展開態（340 × 180）與自訂閒置寬度（120 pt）。
+        let clipExpanded = IslandPlacement.topCenteredLayout(in: t450, expanded: true, mode: .clipboard, leftMenuMaxX: 500)!
+        XCTAssertEqual(clipExpanded.frame, CGRect(x: 550, y: 628, width: 340, height: 180))
+        let customIdle = IslandPlacement.topCenteredLayout(in: t450, expanded: false, mode: .idle, leftMenuMaxX: 500, idleWidth: 120)!
+        XCTAssertEqual(customIdle.frame, CGRect(x: 660, y: 787, width: 120, height: 21))
 
         // 雙活動分離氣泡（186 pt）與堆疊展開（324 × 176）；檔案暫存托盤（164 pt / 340 × 152）。
         let splitCompact = IslandPlacement.topCenteredLayout(in: t450, expanded: false, mode: .splitMusicTimer, leftMenuMaxX: 500)!

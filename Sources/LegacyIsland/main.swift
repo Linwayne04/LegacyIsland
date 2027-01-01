@@ -89,6 +89,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var lastFocus: FocusAssertionState = .inactive
     private var expanded = false
     private var showShelf = false
+    private var showClipboard = false
     private var isDragHovered = false
     private let viewModel = IslandViewModel()
     private var panel: IslandPanel!
@@ -105,6 +106,11 @@ final class Controller: NSObject, NSApplicationDelegate {
     private let screenRecordingMonitor = ScreenRecordingMonitor()
     private let downloadsMonitor = DownloadsFolderMonitor()
     private let connectivityMonitor = ConnectivityStatusMonitor()
+    private let keepAwake = KeepAwakeController()
+    private let perfReader = SystemPerfReader()
+    private let clipboardMonitor = ClipboardMonitor()
+    private var latestPerf = SystemPerfSnapshot(cpuPercent: 0, memoryPercent: 0)
+    private var lastPerfPoll: TimeInterval = 0
     private var hotkeyManager: GlobalHotkeyManager?
     private var nowPlayingMonitor: NowPlayingMonitor!
     private var lastConnectivity: ConnectivityState?
@@ -150,6 +156,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onNext = { [weak self] in self?.nowPlayingMonitor?.nextTrack() }
         viewModel.onSeek = { [weak self] fraction in self?.nowPlayingMonitor?.seek(to: fraction) }
         viewModel.onTimerTogglePause = { [weak self] in self?.toggleTimerPause() }
+        viewModel.onTimerExtendMinute = { [weak self] in self?.extendTimerOneMinute() }
         viewModel.onTimerCancel = { [weak self] in self?.cancelTimer() }
         viewModel.onRemoveShelfItem = { [weak self] id in self?.removeShelfItem(id: id) }
         viewModel.onClearShelf = { [weak self] in self?.clearShelf() }
@@ -157,6 +164,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onRevealDownload = { [weak self] in self?.revealActiveDownload() }
         viewModel.onOpenDownload = { [weak self] in self?.openActiveDownload() }
         viewModel.onDismissDownload = { [weak self] in self?.dismissActiveDownload() }
+        viewModel.onCopyClipboardEntry = { [weak self] entry in self?.copyClipboardEntry(entry) }
+        viewModel.onClearClipboard = { [weak self] in self?.clearClipboardHistory() }
+        viewModel.onQuickStartPomodoro = { [weak self] in self?.startTimer(label: "番茄鐘", minutes: 25) }
+        viewModel.onQuickToggleShelf = { [weak self] in self?.toggleShelf() }
+        viewModel.onQuickToggleClipboard = { [weak self] in self?.toggleClipboard() }
+        viewModel.onQuickToggleKeepAwake = { [weak self] in self?.toggleKeepAwake() }
 
         host = NSHostingView(rootView: IslandView(model: viewModel))
         dropContainer = DropTargetContainerView(frame: NSRect(origin: .zero, size: Self.canvasSize))
@@ -217,6 +230,10 @@ final class Controller: NSObject, NSApplicationDelegate {
                 } else {
                     self.startTimer(label: "番茄鐘", minutes: 25)
                 }
+            case .toggleClipboard:
+                self.toggleClipboard()
+            case .toggleKeepAwake:
+                self.toggleKeepAwake()
             }
         }
         hotkeyManager?.setEnabled(settings.enableGlobalHotkeys)
@@ -275,6 +292,14 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.isScreenRecording = self.isScreenRecording
             self.viewModel.faceEvent = self.activeFaceEvent
             self.viewModel.downloadState = self.activeDownload
+            self.viewModel.clipboardEntries = self.clipboardMonitor.store.entries
+            self.viewModel.showClipboard = self.showClipboard
+            self.viewModel.keepAwakeActive = self.keepAwake.isActive
+            self.viewModel.keepAwakeRemaining = self.keepAwake.remainingMinutesText(now: self.now)
+            self.viewModel.showIdleDashboard = self.settings.showIdleDashboard
+            self.viewModel.batteryPercent = self.battery?.percent
+            self.viewModel.batteryAC = self.battery?.ac ?? false
+            self.viewModel.perf = self.latestPerf
             self.viewModel.expanded = self.expanded
             self.viewModel.insideNotch = insideNotch
             self.viewModel.notchWidth = notchWidth
@@ -305,8 +330,18 @@ final class Controller: NSObject, NSApplicationDelegate {
         add("顯示／隱藏靈動島", #selector(toggleVisibility))
         add("展開／收合", #selector(toggle))
         add("開啟／關閉檔案暫存托盤", #selector(toggleShelf))
+        add("開啟／關閉剪貼簿歷史", #selector(toggleClipboard))
         add("重新定位至主要顯示器", #selector(moveToMainDisplay))
         menu.addItem(.separator())
+
+        let keepAwakeMenu = NSMenu()
+        add("切換防休眠（持續）", #selector(toggleKeepAwake), to: keepAwakeMenu)
+        add("防休眠 30 分鐘", #selector(keepAwake30m), to: keepAwakeMenu)
+        add("防休眠 1 小時", #selector(keepAwake60m), to: keepAwakeMenu)
+        add("關閉防休眠", #selector(disableKeepAwake), to: keepAwakeMenu)
+        let keepAwakeRoot = NSMenuItem(title: "防休眠（Keep Awake）", action: nil, keyEquivalent: "")
+        keepAwakeRoot.submenu = keepAwakeMenu
+        menu.addItem(keepAwakeRoot)
 
         let timerMenu = NSMenu()
         add("1 分鐘", #selector(startTimer1m), to: timerMenu)
@@ -503,11 +538,16 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         if let t = activeTimer {
             if t.isFinished(now: now) {
+                let wasPomodoro = t.isPomodoroWork
                 activeTimer = nil
                 lastTimerText = ""
                 expanded = false
                 playTimerAlarm()
-                submit(Activity(id: "timer-done", kind: .system, title: "\(t.label)完成", detail: "點擊靈動島停止響鈴", ttl: 12))
+                if wasPomodoro {
+                    submit(Activity(id: "timer-done", kind: .system, title: "番茄鐘完成", detail: "點擊停止響鈴，可開啟 5 分鐘短休", ttl: 12))
+                } else {
+                    submit(Activity(id: "timer-done", kind: .system, title: "\(t.label)完成", detail: "點擊靈動島停止響鈴", ttl: 12))
+                }
                 render(animate: true)
             } else {
                 let text = t.formattedRemaining(now: now)
@@ -548,7 +588,20 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
             lastBrightness = b
         }
-        if settings.showDownloadAlerts && now - lastDownloadPoll >= 1.0 {
+        if settings.enableClipboardHistory, clipboardMonitor.poll(now: now) {
+            if showClipboard { render(animate: false) }
+        }
+        if keepAwake.checkExpiry(now: now) {
+            submit(Activity(id: "keep-awake", kind: .system, title: "防休眠已結束", detail: "已恢復系統自動休眠", ttl: 3))
+            render(animate: true)
+        }
+        if expanded && settings.showIdleDashboard && now - lastPerfPoll >= 1.5 {
+            lastPerfPoll = now
+            latestPerf = perfReader.read()
+            viewModel.perf = latestPerf
+            viewModel.keepAwakeRemaining = keepAwake.remainingMinutesText(now: now)
+        }
+        if settings.showDownloadAlerts && now - lastDownloadPoll >= 0.5 {
             lastDownloadPoll = now
             switch downloadsMonitor.poll(now: now) {
             case .active(let dl):
@@ -792,6 +845,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         lastTimerText = activeTimer?.formattedRemaining(now: now) ?? ""
         render(animate: false)
     }
+    private func extendTimerOneMinute() {
+        guard activeTimer != nil else { return }
+        activeTimer?.extend(by: 60, now: now)
+        lastTimerText = activeTimer?.formattedRemaining(now: now) ?? ""
+        render(animate: false)
+    }
     @objc private func cancelTimer() {
         stopTimerAlarm()
         guard activeTimer != nil else { return }
@@ -801,8 +860,54 @@ final class Controller: NSObject, NSApplicationDelegate {
         render(animate: true)
     }
     @objc private func toggleShelf() {
+        showClipboard = false
         showShelf.toggle()
         expanded = showShelf
+        render(animate: true)
+    }
+    @objc private func toggleClipboard() {
+        showShelf = false
+        showClipboard.toggle()
+        expanded = showClipboard
+        render(animate: true)
+    }
+    private func copyClipboardEntry(_ entry: ClipboardEntry) {
+        clipboardMonitor.copyBack(entry.text)
+        showClipboard = false
+        expanded = false
+        submit(Activity(id: "clipboard-copied", kind: .system, title: "已拷貝至剪貼簿", detail: entry.preview, ttl: 2.2))
+        render(animate: true)
+    }
+    private func clearClipboardHistory() {
+        clipboardMonitor.clear()
+        showClipboard = false
+        expanded = false
+        render(animate: true)
+    }
+    @objc private func toggleKeepAwake() {
+        if keepAwake.isActive {
+            disableKeepAwake()
+        } else if keepAwake.enable(durationSeconds: nil, now: now) {
+            submit(Activity(id: "keep-awake", kind: .system, title: "已開啟防休眠", detail: "螢幕將保持喚醒狀態", ttl: 3))
+            render(animate: true)
+        }
+    }
+    @objc private func keepAwake30m() {
+        if keepAwake.enable(durationSeconds: 30 * 60, now: now) {
+            submit(Activity(id: "keep-awake", kind: .system, title: "防休眠 30 分鐘", detail: "倒數結束後自動恢復休眠", ttl: 3))
+            render(animate: true)
+        }
+    }
+    @objc private func keepAwake60m() {
+        if keepAwake.enable(durationSeconds: 60 * 60, now: now) {
+            submit(Activity(id: "keep-awake", kind: .system, title: "防休眠 1 小時", detail: "倒數結束後自動恢復休眠", ttl: 3))
+            render(animate: true)
+        }
+    }
+    @objc private func disableKeepAwake() {
+        guard keepAwake.isActive else { return }
+        keepAwake.disable()
+        submit(Activity(id: "keep-awake", kind: .system, title: "已關閉防休眠", detail: "已恢復系統自動休眠", ttl: 2.5))
         render(animate: true)
     }
     private func removeShelfItem(id: String) {
@@ -896,6 +1001,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                         }
                     }
                     self.showShelf = false
+                    self.showClipboard = false
                     self.expanded = false
                     self.expandedByHover = false
                     self.render(animate: true)
@@ -942,19 +1048,29 @@ final class Controller: NSObject, NSApplicationDelegate {
             return
         }
         expandedByHover = false
+        if showClipboard {
+            showClipboard = false
+            expanded = false
+            render(animate: true)
+            return
+        }
         if showShelf {
             showShelf = false
             expanded = false
             render(animate: true)
             return
         }
-        if !expanded && displayed.isEmpty && activeTimer == nil && nowPlaying == nil && !shelf.isEmpty {
+        if !expanded && displayed.isEmpty && activeTimer == nil && nowPlaying == nil && !shelf.isEmpty && !settings.showIdleDashboard {
             showShelf = true
             expanded = true
             render(animate: true)
             return
         }
         expanded.toggle()
+        if expanded && settings.showIdleDashboard {
+            latestPerf = perfReader.read()
+            lastPerfPoll = now
+        }
         render(animate: true)
     }
     @objc private func toggleVisibility() { hiddenByUser.toggle(); render(animate: false) }
@@ -1004,7 +1120,8 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private func resolveCapsuleMode() -> TopCapsuleMode {
         if activeFaceEvent != nil { return .face }
-        if activeDownload != nil { return .timer } // 收合 160pt 精簡膠囊，展開 316×104pt 完整顯示檔名與按鈕
+        if activeDownload != nil { return .timer } // 收合 160pt 精簡進度環膠囊，展開 316×112pt 完整顯示檔名與按鈕
+        if showClipboard { return .clipboard }
         if showShelf || isDragHovered { return .shelf }
         if !displayed.isEmpty { return .activity }
         if activeTimer != nil && nowPlaying != nil { return .splitMusicTimer }
@@ -1045,7 +1162,8 @@ final class Controller: NSObject, NSApplicationDelegate {
                 expanded: expanded,
                 mode: capsuleMode,
                 secondaryCount: max(0, displayed.count - 1),
-                leftMenuMaxX: leftMax
+                leftMenuMaxX: leftMax,
+                idleWidth: CGFloat(settings.idleCapsuleWidth)
             ) else { panel.orderOut(nil); return }
 
             // 固定透明大畫布對齊螢幕最頂正中央；所有寬高伸縮與圓角過衝皆由 SwiftUI 彈簧在畫布內 60fps 完成。
@@ -1118,6 +1236,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) {
         stopTimerAlarm()
+        keepAwake.disable()
         hotkeyManager?.unregisterAll()
         if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
         hoverWorkItem?.cancel()

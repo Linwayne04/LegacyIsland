@@ -118,6 +118,9 @@ final class IslandSettings: ObservableObject {
         static let enableGlobalHotkeys = "LegacyIsland.EnableGlobalHotkeys"
         static let clickOutsideToCollapse = "LegacyIsland.ClickOutsideToCollapse"
         static let hoverToPeek = "LegacyIsland.HoverToPeek"
+        static let idleCapsuleWidth = "LegacyIsland.IdleCapsuleWidth"
+        static let enableClipboardHistory = "LegacyIsland.EnableClipboardHistory"
+        static let showIdleDashboard = "LegacyIsland.ShowIdleDashboard"
     }
 
     var onChange: (() -> Void)?
@@ -220,6 +223,40 @@ final class IslandSettings: ObservableObject {
     var hoverToPeek: Bool {
         get { defaults.object(forKey: Key.hoverToPeek) as? Bool ?? false }
         set { defaults.set(newValue, forKey: Key.hoverToPeek); notifyChanged() }
+    }
+
+    var idleCapsuleWidth: Double {
+        get {
+            let v = defaults.object(forKey: Key.idleCapsuleWidth) as? Double ?? 100.0
+            return min(140, max(84, v))
+        }
+        set {
+            defaults.set(min(140, max(84, newValue)), forKey: Key.idleCapsuleWidth)
+            notifyChanged()
+        }
+    }
+
+    var enableClipboardHistory: Bool {
+        get { defaults.object(forKey: Key.enableClipboardHistory) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.enableClipboardHistory); notifyChanged() }
+    }
+
+    var showIdleDashboard: Bool {
+        get { defaults.object(forKey: Key.showIdleDashboard) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showIdleDashboard); notifyChanged() }
+    }
+
+    func resetToDefaults() {
+        let keys = [
+            Key.topMenuBarMode, Key.autoRecollapse, Key.autoRecollapseDelay, Key.alarmTone,
+            Key.showAudioAlerts, Key.showBrightnessAlerts, Key.showBatteryAlerts, Key.showWiFiAlerts,
+            Key.showFocusAlerts, Key.showUnlockAlerts, Key.showScreenRecording, Key.showDownloadAlerts,
+            Key.showVolumeMountAlerts, Key.showConnectivityAlerts, Key.enableGlobalHotkeys,
+            Key.clickOutsideToCollapse, Key.hoverToPeek, Key.idleCapsuleWidth,
+            Key.enableClipboardHistory, Key.showIdleDashboard
+        ]
+        for k in keys { defaults.removeObject(forKey: k) }
+        notifyChanged()
     }
 }
 #endif

@@ -29,6 +29,14 @@ final class IslandViewModel: ObservableObject {
     @Published var isScreenRecording: Bool = false
     @Published var faceEvent: FaceEvent? = nil
     @Published var downloadState: DownloadIslandModel? = nil
+    @Published var clipboardEntries: [ClipboardEntry] = []
+    @Published var showClipboard: Bool = false
+    @Published var keepAwakeActive: Bool = false
+    @Published var keepAwakeRemaining: String? = nil
+    @Published var showIdleDashboard: Bool = true
+    @Published var batteryPercent: Int? = nil
+    @Published var batteryAC: Bool = false
+    @Published var perf: SystemPerfSnapshot = SystemPerfSnapshot(cpuPercent: 0, memoryPercent: 0)
     @Published var expanded: Bool = false
     @Published var insideNotch: Bool = false
     @Published var notchWidth: CGFloat? = nil
@@ -43,6 +51,7 @@ final class IslandViewModel: ObservableObject {
     var onNext: () -> Void = {}
     var onSeek: (Double) -> Void = { _ in }
     var onTimerTogglePause: () -> Void = {}
+    var onTimerExtendMinute: () -> Void = {}
     var onTimerCancel: () -> Void = {}
     var onRemoveShelfItem: (String) -> Void = { _ in }
     var onClearShelf: () -> Void = {}
@@ -50,6 +59,12 @@ final class IslandViewModel: ObservableObject {
     var onRevealDownload: () -> Void = {}
     var onOpenDownload: () -> Void = {}
     var onDismissDownload: () -> Void = {}
+    var onCopyClipboardEntry: (ClipboardEntry) -> Void = { _ in }
+    var onClearClipboard: () -> Void = {}
+    var onQuickStartPomodoro: () -> Void = {}
+    var onQuickToggleShelf: () -> Void = {}
+    var onQuickToggleClipboard: () -> Void = {}
+    var onQuickToggleKeepAwake: () -> Void = {}
 }
 
 // 靈動島標準液態彈簧參數（仿 iPhone Dynamic Island 展開過衝與回彈，以及 ControlCenter LiveActivity 動效）。
@@ -381,10 +396,10 @@ private struct DownloadProgressRing: View {
                     .stroke(accent, lineWidth: lineWidth)
             } else if let p = progress {
                 Circle()
-                    .trim(from: 0, to: CGFloat(min(1.0, max(0.05, p))))
+                    .trim(from: 0, to: CGFloat(min(1.0, max(0.03, p))))
                     .stroke(accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                     .rotationEffect(.degrees(-90))
-                    .animation(IslandMotion.content, value: p)
+                    .animation(.linear(duration: 0.25), value: p)
             } else if isPaused {
                 Circle()
                     .trim(from: 0, to: 0.65)
@@ -521,6 +536,157 @@ private struct DownloadCapsuleView: View {
                 }
             }
         }
+    }
+}
+
+// 剪貼簿歷史展開面板（點擊項目直接回寫剪貼簿，自動略過密碼管理器標記內容）。
+private struct ClipboardHistoryView: View {
+    let entries: [ClipboardEntry]
+    let onCopy: (ClipboardEntry) -> Void
+    let onClear: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.on.clipboard.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.indigo)
+                Text("剪貼簿歷史（\(entries.count)）")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 0)
+                if !entries.isEmpty {
+                    Button(action: onClear) {
+                        Text("清除")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(.white.opacity(0.75))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+                }
+            }
+
+            if entries.isEmpty {
+                VStack(spacing: 4) {
+                    Image(systemName: "clipboard")
+                        .font(.system(size: 18))
+                        .foregroundColor(.white.opacity(0.5))
+                    Text("複製文字或連結後將自動暫存於此（不記錄密碼）")
+                        .font(.system(size: 11))
+                        .foregroundColor(.white.opacity(0.65))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 5) {
+                        ForEach(entries.prefix(6)) { entry in
+                            Button(action: { onCopy(entry) }) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: entry.isURL ? "link" : "text.alignleft")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(entry.isURL ? .cyan : .white.opacity(0.7))
+                                        .frame(width: 14)
+                                    Text(entry.preview)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(.white.opacity(0.92))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "doc.on.doc")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(.white.opacity(0.45))
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(Color.white.opacity(0.09))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 閒置展開時的桌面微儀表板（顯示電池／CPU／記憶體與四顆原生快捷操作鈕）。
+private struct IdleDashboardView: View {
+    let batteryPercent: Int?
+    let batteryAC: Bool
+    let perf: SystemPerfSnapshot
+    let keepAwakeActive: Bool
+    let keepAwakeRemaining: String?
+    let shelfCount: Int
+    let clipboardCount: Int
+    let onPomodoro: () -> Void
+    let onShelf: () -> Void
+    let onClipboard: () -> Void
+    let onKeepAwake: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                HStack(spacing: 4) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.cyan)
+                    Text("CPU \(perf.cpuPercent)%")
+                        .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
+                }
+                HStack(spacing: 4) {
+                    Image(systemName: "memorychip")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.purple)
+                    Text("RAM \(perf.memoryPercent)%")
+                        .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
+                }
+                Spacer(minLength: 0)
+                if let pct = batteryPercent {
+                    HStack(spacing: 4) {
+                        Image(systemName: batteryAC ? "bolt.fill" : "battery.75")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(batteryAC ? .green : (pct <= 20 ? .orange : .white.opacity(0.85)))
+                        Text("\(pct)%")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                    }
+                }
+            }
+            .foregroundColor(.white.opacity(0.88))
+
+            HStack(spacing: 8) {
+                quickPill(icon: "timer", title: "番茄鐘", active: false, tint: .orange, action: onPomodoro)
+                quickPill(icon: "tray.full.fill", title: shelfCount > 0 ? "托盤 \(shelfCount)" : "托盤", active: shelfCount > 0, tint: .cyan, action: onShelf)
+                quickPill(icon: "doc.on.clipboard", title: clipboardCount > 0 ? "剪貼 \(clipboardCount)" : "剪貼簿", active: false, tint: .indigo, action: onClipboard)
+                quickPill(
+                    icon: "cup.and.saucer.fill",
+                    title: keepAwakeActive ? (keepAwakeRemaining ?? "防休眠") : "防休眠",
+                    active: keepAwakeActive,
+                    tint: .yellow,
+                    action: onKeepAwake
+                )
+            }
+        }
+    }
+
+    private func quickPill(icon: String, title: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(active ? .black : tint)
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(active ? .black : .white.opacity(0.88))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(active ? tint : Color.white.opacity(0.11))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -667,7 +833,7 @@ struct IslandView: View {
     private var attached: Bool { model.notchWidth != nil && !model.insideNotch }
 
     private var isSplitMusicTimer: Bool {
-        model.faceEvent == nil && model.downloadState == nil && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
+        model.faceEvent == nil && model.downloadState == nil && !model.showClipboard && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
     }
 
     private var spokenDetail: String {
@@ -717,6 +883,8 @@ struct IslandView: View {
         case "volume-unmount": return "eject.fill"
         case "mirroring": return "airplayvideo"
         case "hotspot": return "personalhotspot"
+        case "keep-awake": return "cup.and.saucer.fill"
+        case "clipboard-copied": return "doc.on.clipboard.fill"
         case "audio-vol": return "speaker.wave.2.fill"
         case "audio-mute": return item.title.contains("已靜音") ? "speaker.slash.fill" : "speaker.wave.2.fill"
         case "bt-audio": return "headphones"
@@ -753,6 +921,8 @@ struct IslandView: View {
         case "volume-unmount": return .orange
         case "mirroring": return .blue
         case "hotspot": return .green
+        case "keep-awake": return .yellow
+        case "clipboard-copied": return .green
         case "audio-mute": return item.title.contains("已靜音") ? .orange : .white.opacity(0.9)
         case "bt-audio": return .cyan
         case "battery", "battery-charge", "battery-low":
@@ -910,6 +1080,17 @@ struct IslandView: View {
                             .foregroundColor(.white)
                     }
                 }.buttonStyle(.plain)
+                if !compact {
+                    Button(action: model.onTimerExtendMinute) {
+                        Text("+1分")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundColor(accent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 6)
+                            .background(accent.opacity(0.18))
+                            .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+                }
             }
             Spacer(minLength: 0)
             VStack(alignment: .trailing, spacing: 1) {
@@ -976,7 +1157,21 @@ struct IslandView: View {
 
     @ViewBuilder
     private var idleContent: some View {
-        if !model.expanded && !model.shelfItems.isEmpty {
+        if model.expanded && model.showIdleDashboard {
+            IdleDashboardView(
+                batteryPercent: model.batteryPercent,
+                batteryAC: model.batteryAC,
+                perf: model.perf,
+                keepAwakeActive: model.keepAwakeActive,
+                keepAwakeRemaining: model.keepAwakeRemaining,
+                shelfCount: model.shelfItems.count,
+                clipboardCount: model.clipboardEntries.count,
+                onPomodoro: model.onQuickStartPomodoro,
+                onShelf: model.onQuickToggleShelf,
+                onClipboard: model.onQuickToggleClipboard,
+                onKeepAwake: model.onQuickToggleKeepAwake
+            )
+        } else if !model.expanded && !model.shelfItems.isEmpty {
             HStack(spacing: 0) {
                 Image(systemName: "tray.full.fill")
                     .font(.system(size: 11, weight: .semibold))
@@ -990,7 +1185,11 @@ struct IslandView: View {
         } else {
             HStack(spacing: 6) {
                 Spacer(minLength: 0)
-                if !model.insideNotch && !model.privacy.anyActive && !model.isScreenRecording {
+                if model.keepAwakeActive {
+                    Image(systemName: "cup.and.saucer.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.yellow)
+                } else if !model.insideNotch && !model.privacy.anyActive && !model.isScreenRecording {
                     Circle().fill(Color.white.opacity(0.24)).frame(width: 6, height: 6)
                 }
                 if model.expanded { Text("LegacyIsland").font(.system(size: 12, weight: .medium)) }
@@ -1028,6 +1227,13 @@ struct IslandView: View {
                 onDismiss: model.onDismissDownload
             )
             .id("dl-\(model.expanded)")
+            .transition(.liveActivityMorph)
+        } else if model.showClipboard {
+            ClipboardHistoryView(
+                entries: model.clipboardEntries,
+                onCopy: model.onCopyClipboardEntry,
+                onClear: model.onClearClipboard
+            )
             .transition(.liveActivityMorph)
         } else if model.showShelf || model.isDragHovered {
             FileShelfExpandedView(

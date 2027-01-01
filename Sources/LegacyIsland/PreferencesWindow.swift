@@ -86,11 +86,23 @@ private struct PreferencesView: View {
     private var layoutSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("外觀與選單列避讓").font(.headline)
-            Toggle("最頂居中模式（嵌於選單列內）", isOn: $settings.topMenuBarMode)
-            Toggle("展開時點擊外部自動收合", isOn: $settings.clickOutsideToCollapse)
-            Toggle("滑鼠懸停膠囊預覽展開（Hover-to-Peek）", isOn: $settings.hoverToPeek)
-            Toggle("啟用全域快捷鍵（⌃⌥I 展開、⌃⌥S 托盤、⌃⌥T 計時）", isOn: $settings.enableGlobalHotkeys)
-            Toggle("右側狀態圖示展開後自動重收合", isOn: $settings.autoRecollapseRightBar)
+            Group {
+                Toggle("最頂居中模式（嵌於選單列內）", isOn: $settings.topMenuBarMode)
+                HStack {
+                    Text("閒置膠囊寬度：\(Int(settings.idleCapsuleWidth)) pt")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Slider(value: $settings.idleCapsuleWidth, in: 84...140, step: 2)
+                }
+                Toggle("閒置展開顯示桌面微儀表板（電池／CPU／快捷鈕）", isOn: $settings.showIdleDashboard)
+                Toggle("啟用剪貼簿歷史（自動跳過密碼管理器機敏項目）", isOn: $settings.enableClipboardHistory)
+            }
+            Group {
+                Toggle("展開時點擊外部自動收合", isOn: $settings.clickOutsideToCollapse)
+                Toggle("滑鼠懸停膠囊預覽展開（Hover-to-Peek）", isOn: $settings.hoverToPeek)
+                Toggle("全域快捷鍵（⌃⌥I 展開、S 托盤、T 計時、C 剪貼、K 防休眠）", isOn: $settings.enableGlobalHotkeys)
+                Toggle("右側狀態圖示展開後自動重收合", isOn: $settings.autoRecollapseRightBar)
+            }
             if settings.autoRecollapseRightBar {
                 HStack {
                     Text("自動重收合延遲：\(Int(settings.autoRecollapseDelay)) 秒")
@@ -205,10 +217,16 @@ private struct PreferencesView: View {
                     launchAtLogin = launchManager.isEnabled
                 }
             ))
-            Text("終端機快捷範例：islandctl timer start 25m 番茄鐘  |  islandctl toggle")
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(.secondary)
-                .textSelection(.enabled)
+            HStack {
+                Text("終端機快捷範例：islandctl timer start 25m 番茄鐘")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                Spacer()
+                Button("回復預設設定") {
+                    settings.resetToDefaults()
+                }
+            }
         }
     }
 }

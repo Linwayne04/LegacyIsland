@@ -32,6 +32,7 @@ public enum TopCapsuleMode: Equatable {
     case timer
     case splitMusicTimer
     case shelf
+    case clipboard
     case face
     case activity
 }
@@ -101,7 +102,8 @@ public enum IslandPlacement {
         expanded: Bool,
         mode: TopCapsuleMode,
         secondaryCount: Int = 0,
-        leftMenuMaxX: CGFloat? = nil
+        leftMenuMaxX: CGFloat? = nil,
+        idleWidth: CGFloat = 100
     ) -> TopCapsuleLayout? {
         guard display.usable else { return nil }
         let screen = display.screenFrame
@@ -113,19 +115,22 @@ public enum IslandPlacement {
         // 收合高度依實際選單列高度上下各留 2 pt（標準 24–25 pt 選單列約 20–21 pt，大選單列約 26–27 pt）。
         let collapsedHeight: CGFloat = barHeight >= 22 ? max(18, barHeight - topGap - bottomGap) : 20
 
+        let clampedIdleWidth = min(140, max(84, idleWidth.isFinite ? idleWidth : 100))
+
         let targetWidth: CGFloat
         let targetHeight: CGFloat
         if expanded {
             switch mode {
             case .idle:
-                targetWidth = 240
-                targetHeight = 84
+                // 展開閒置膠囊顯示桌面微儀表板（電池／CPU／記憶體＋四顆快捷操作鈕）。
+                targetWidth = 316
+                targetHeight = 132
             case .music:
                 targetWidth = 316
                 targetHeight = 128
             case .timer:
                 targetWidth = 316
-                targetHeight = 104
+                targetHeight = 112
             case .splitMusicTimer:
                 // 雙活動展開堆疊（借鏡 ControlCenter LiveActivityModuleStackView）：同時顯示音樂控制與倒數計時。
                 targetWidth = 324
@@ -134,6 +139,10 @@ public enum IslandPlacement {
                 // 檔案暫存托盤展開卡片。
                 targetWidth = 340
                 targetHeight = 152
+            case .clipboard:
+                // 剪貼簿歷史展開卡片。
+                targetWidth = 340
+                targetHeight = 180
             case .face:
                 // iPhone Face ID 風格圓角方形掃描卡片。
                 targetWidth = 172
@@ -146,7 +155,7 @@ public enum IslandPlacement {
             targetHeight = collapsedHeight
             switch mode {
             case .idle:
-                targetWidth = 100
+                targetWidth = clampedIdleWidth
             case .music:
                 targetWidth = 152
             case .timer:
@@ -156,6 +165,8 @@ public enum IslandPlacement {
                 targetWidth = 186
             case .shelf:
                 targetWidth = 164
+            case .clipboard:
+                targetWidth = 156
             case .face:
                 targetWidth = 156
             case .activity:

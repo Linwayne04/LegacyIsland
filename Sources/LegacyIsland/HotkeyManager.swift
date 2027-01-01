@@ -6,11 +6,15 @@ import Foundation
 // - ⌃⌥I：展開／收合靈動島
 // - ⌃⌥S：開啟／關閉檔案暫存托盤
 // - ⌃⌥T：啟動 25 分鐘番茄鐘（進行中則暫停／繼續）
+// - ⌃⌥C：開啟／關閉剪貼簿歷史面板
+// - ⌃⌥K：切換防休眠模式（Keep Awake）
 final class GlobalHotkeyManager {
     enum Shortcut: UInt32 {
         case toggleIsland = 1
         case toggleShelf = 2
         case toggleTimer = 3
+        case toggleClipboard = 4
+        case toggleKeepAwake = 5
     }
 
     private static let signature: OSType = 0x4C49534C // 'LISL'
@@ -74,11 +78,12 @@ final class GlobalHotkeyManager {
         guard status == noErr else { return }
 
         let mods = UInt32(controlKey | optionKey)
-        // ANSI Keycodes: I = 34, S = 1, T = 17
         let bindings: [(Shortcut, UInt32)] = [
             (.toggleIsland, UInt32(kVK_ANSI_I)),
             (.toggleShelf, UInt32(kVK_ANSI_S)),
-            (.toggleTimer, UInt32(kVK_ANSI_T))
+            (.toggleTimer, UInt32(kVK_ANSI_T)),
+            (.toggleClipboard, UInt32(kVK_ANSI_C)),
+            (.toggleKeepAwake, UInt32(kVK_ANSI_K))
         ]
         for (shortcut, keyCode) in bindings {
             var ref: EventHotKeyRef?

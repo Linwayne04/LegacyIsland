@@ -1,10 +1,12 @@
 #if os(macOS)
+import AppKit
 import CoreAudio
 import CoreGraphics
 import CoreWLAN
 import Darwin
 import Foundation
 import IOKit
+import IOKit.pwr_mgt
 import IslandCore
 
 // 透過公開 CoreAudio 介面監測 macOS 原生音訊輸出裝置、靜音與音量變化（無需額外權限）。
@@ -269,13 +271,18 @@ final class ScreenRecordingMonitor {
     }
 }
 
-// 輕量監控使用者 ~/Downloads 目錄的進行中瀏覽器下載（.crdownload / .download / .part）與完成事件。
+// 輕量監控使用者 ~/Downloads 目錄的進行中瀏覽器下載（結合官方 NSProgress 檔案訂閱、xattr 進度與 Safari Info.plist）。
 final class DownloadsFolderMonitor {
     private let downloadsURL: URL
     private var tracker = DownloadTracker()
     private var lastDirMtime: Date?
     private var lastFullScan: TimeInterval = 0
     private var hasActivePartial = false
+
+    // 官方 Foundation Progress 檔案訂閱器（與 Finder / Dock 下載堆疊使用同一套即時進度通道，無需完整磁碟存取權限）。
+    private var progressSubscriber: Any?
+    private let progressLock = NSLock()
+    private var liveProgressByPath: [String: Progress] = [:]
 
     init() {
         let baseHome: String
@@ -285,6 +292,31 @@ final class DownloadsFolderMonitor {
             baseHome = NSHomeDirectory()
         }
         downloadsURL = URL(fileURLWithPath: baseHome).appendingPathComponent("Downloads", isDirectory: true)
+        installProgressSubscriber()
+    }
+
+    deinit {
+        if let sub = progressSubscriber {
+            Progress.removeSubscriber(sub)
+        }
+    }
+
+    private func installProgressSubscriber() {
+        progressSubscriber = Progress.addSubscriber(forFileURL: downloadsURL) { [weak self] progress in
+            guard let self = self else { return {} }
+            let key = (progress.fileURL?.standardizedFileURL.path)
+                ?? (progress.userInfo[.fileURLKey] as? URL)?.standardizedFileURL.path
+                ?? UUID().uuidString
+            self.progressLock.lock()
+            self.liveProgressByPath[key] = progress
+            self.progressLock.unlock()
+            return { [weak self] in
+                guard let self = self else { return }
+                self.progressLock.lock()
+                self.liveProgressByPath.removeValue(forKey: key)
+                self.progressLock.unlock()
+            }
+        }
     }
 
     private static func consoleUserHome() -> String? {
@@ -295,14 +327,40 @@ final class DownloadsFolderMonitor {
         return String(cString: dir)
     }
 
+    private func snapshotLiveProgress() -> [String: Progress] {
+        progressLock.lock()
+        let copy = liveProgressByPath
+        progressLock.unlock()
+        return copy
+    }
+
+    // 讀取 macOS 系統／Safari 寫入的 com.apple.progress.fractionCompleted 擴充屬性（0.0...1.0）。
+    private static func readXattrProgress(atPath path: String) -> Double? {
+        let attrName = "com.apple.progress.fractionCompleted"
+        let size = getxattr(path, attrName, nil, 0, 0, 0)
+        guard size > 0, size <= 128 else { return nil }
+        var buf = [UInt8](repeating: 0, count: size)
+        let read = getxattr(path, attrName, &buf, size, 0, 0)
+        guard read > 0 else { return nil }
+        if let str = String(bytes: buf.prefix(read), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           let val = Double(str), val.isFinite, val >= 0, val <= 1 {
+            return val
+        }
+        return nil
+    }
+
     func poll(now: TimeInterval) -> DownloadTrackerEvent {
+        let liveMap = snapshotLiveProgress()
+        let hasSubscribedProgress = !liveMap.isEmpty
+
         let fm = FileManager.default
         guard let attrs = try? fm.attributesOfItem(atPath: downloadsURL.path),
               let mtime = attrs[.modificationDate] as? Date else {
             return .idle
         }
-        // 無進行中下載且目錄未變更時每 4 秒仍輕量巡檢一次（捕捉使用者續傳既有 .download / .crdownload），其餘直接略過。
-        if !hasActivePartial && lastDirMtime == mtime && (now - lastFullScan) < 4.0 {
+        // 無進行中下載、無 NSProgress 訂閱且目錄未變更時每 4 秒輕量巡檢一次，其餘略過以省電。
+        if !hasActivePartial && !hasSubscribedProgress && lastDirMtime == mtime && (now - lastFullScan) < 4.0 {
             return .idle
         }
         lastDirMtime = mtime
@@ -321,11 +379,13 @@ final class DownloadsFolderMonitor {
         var entries: [DownloadFileEntry] = []
         entries.reserveCapacity(urls.count)
         for url in urls {
+            let stdPath = url.standardizedFileURL.path
             let name = url.lastPathComponent
             let lower = name.lowercased()
             let isPartial = DownloadFileEntry.partialSuffixes.contains { lower.hasSuffix($0) }
             var sizeBytes: Int64 = 0
             var totalBytes: Int64? = nil
+            var explicitProgress: Double? = nil
             var newestMod: Date? = nil
             var hasError = false
 
@@ -339,12 +399,41 @@ final class DownloadsFolderMonitor {
                 sizeBytes = Int64(values.fileSize ?? values.totalFileSize ?? 0)
                 newestMod = values.contentModificationDate
             }
+
+            if isPartial {
+                // 優先融合官方 NSProgress 檔案訂閱的即時進度（Safari / AirDrop / Finder 原生通道）
+                let matchedProgress = liveMap[stdPath] ?? liveMap.first(where: { key, _ in
+                    key.hasPrefix(stdPath) || stdPath.hasPrefix(key)
+                })?.value
+                if let prog = matchedProgress {
+                    if prog.completedUnitCount > 0 {
+                        sizeBytes = max(sizeBytes, prog.completedUnitCount)
+                    }
+                    if prog.totalUnitCount > 0 {
+                        totalBytes = prog.totalUnitCount
+                    }
+                    let frac = prog.fractionCompleted
+                    if frac.isFinite && frac >= 0 && frac <= 1 {
+                        explicitProgress = frac
+                    }
+                    if prog.isPaused || prog.isCancelled {
+                        hasError = true
+                    } else {
+                        hasError = false
+                        newestMod = wallNow
+                    }
+                } else if let xFrac = Self.readXattrProgress(atPath: stdPath) {
+                    explicitProgress = xFrac
+                }
+            }
+
             let age = newestMod.map { max(0, wallNow.timeIntervalSince($0)) }
             entries.append(DownloadFileEntry(
                 path: url.path,
                 name: name,
                 sizeBytes: sizeBytes,
                 totalBytes: totalBytes,
+                explicitProgress: explicitProgress,
                 modifiedAgeSeconds: age,
                 hasDownloadError: hasError
             ))
@@ -504,6 +593,166 @@ final class ConnectivityStatusMonitor {
             cursor = iface.ifa_next
         }
         return false
+    }
+}
+
+// 透過官方 IOKit IOPMAssertionCreateWithName 實作防休眠（Keep Awake / Caffeinate），不啟動外部子程序且 App 結束即自動釋放。
+final class KeepAwakeController {
+    private var assertionID: IOPMAssertionID = 0
+    private(set) var isActive = false
+    private(set) var expiresAt: TimeInterval?
+
+    deinit {
+        disable()
+    }
+
+    @discardableResult
+    func enable(durationSeconds: TimeInterval? = nil, now: TimeInterval) -> Bool {
+        if isActive {
+            expiresAt = durationSeconds.map { now + $0 }
+            return true
+        }
+        var id: IOPMAssertionID = 0
+        let rc = IOPMAssertionCreateWithName(
+            kIOPMAssertionTypeNoDisplaySleep as CFString,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            "LegacyIsland Keep Awake" as CFString,
+            &id
+        )
+        guard rc == kIOReturnSuccess else { return false }
+        assertionID = id
+        isActive = true
+        expiresAt = durationSeconds.map { now + $0 }
+        return true
+    }
+
+    func disable() {
+        guard isActive else { return }
+        IOPMAssertionRelease(assertionID)
+        assertionID = 0
+        isActive = false
+        expiresAt = nil
+    }
+
+    // 定時檢查是否到期；若到期自動關閉並回傳 true。
+    func checkExpiry(now: TimeInterval) -> Bool {
+        guard isActive, let exp = expiresAt, now >= exp else { return false }
+        disable()
+        return true
+    }
+
+    func remainingMinutesText(now: TimeInterval) -> String? {
+        guard isActive, let exp = expiresAt else { return nil }
+        let mins = max(1, Int(ceil((exp - now) / 60.0)))
+        return "\(mins)分"
+    }
+}
+
+// 透過 Darwin host_statistics64 讀取即時 CPU 與記憶體使用率（僅在展開微儀表板時呼叫，閒置零耗電）。
+struct SystemPerfSnapshot: Equatable {
+    let cpuPercent: Int
+    let memoryPercent: Int
+}
+
+final class SystemPerfReader {
+    private var prevUser: UInt64 = 0
+    private var prevSystem: UInt64 = 0
+    private var prevIdle: UInt64 = 0
+    private var prevNice: UInt64 = 0
+
+    func read() -> SystemPerfSnapshot {
+        let cpu = readCPUPercent()
+        let mem = readMemoryPercent()
+        return SystemPerfSnapshot(cpuPercent: cpu, memoryPercent: mem)
+    }
+
+    private func readCPUPercent() -> Int {
+        var info = host_cpu_load_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let rc = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, intPtr, &count)
+            }
+        }
+        guard rc == KERN_SUCCESS else { return 0 }
+        let user = UInt64(info.cpu_ticks.0)
+        let system = UInt64(info.cpu_ticks.1)
+        let idle = UInt64(info.cpu_ticks.2)
+        let nice = UInt64(info.cpu_ticks.3)
+        defer {
+            prevUser = user; prevSystem = system; prevIdle = idle; prevNice = nice
+        }
+        guard prevUser + prevSystem + prevIdle + prevNice > 0 else { return 0 }
+        let dUser = user >= prevUser ? user - prevUser : 0
+        let dSys = system >= prevSystem ? system - prevSystem : 0
+        let dIdle = idle >= prevIdle ? idle - prevIdle : 0
+        let dNice = nice >= prevNice ? nice - prevNice : 0
+        let total = dUser + dSys + dIdle + dNice
+        guard total > 0 else { return 0 }
+        let busy = dUser + dSys + dNice
+        return min(100, max(0, Int((Double(busy) / Double(total) * 100.0).rounded())))
+    }
+
+    private func readMemoryPercent() -> Int {
+        let totalBytes = ProcessInfo.processInfo.physicalMemory
+        guard totalBytes > 0 else { return 0 }
+        var vm = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        let rc = withUnsafeMutablePointer(to: &vm) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+            }
+        }
+        guard rc == KERN_SUCCESS else { return 0 }
+        let pageSize = UInt64(vm_kernel_page_size)
+        let used = (UInt64(vm.active_count) + UInt64(vm.wire_count) + UInt64(vm.compressor_page_count)) * pageSize
+        return min(100, max(0, Int((Double(used) / Double(totalBytes) * 100.0).rounded())))
+    }
+}
+
+// 輕量系統剪貼簿監聽器（僅比對整數 changeCount，且自動跳過密碼管理器標記之機敏資料）。
+final class ClipboardMonitor {
+    private static let ignoredTypes: Set<String> = [
+        "org.nspasteboard.ConcealedType",
+        "org.nspasteboard.TransientType",
+        "org.nspasteboard.AutoGeneratedType",
+        "com.agilebits.onepassword",
+        "de.petermaurer.TransientPasteboardType"
+    ]
+
+    private var lastChangeCount: Int
+    private(set) var store = ClipboardHistoryStore()
+
+    init() {
+        lastChangeCount = NSPasteboard.general.changeCount
+    }
+
+    @discardableResult
+    func poll(now: TimeInterval) -> Bool {
+        let pb = NSPasteboard.general
+        let count = pb.changeCount
+        guard count != lastChangeCount else { return false }
+        lastChangeCount = count
+        if let types = pb.types, types.contains(where: { Self.ignoredTypes.contains($0.rawValue) }) {
+            return false
+        }
+        guard let str = pb.string(forType: .string) else { return false }
+        return store.record(str, now: now)
+    }
+
+    func copyBack(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        lastChangeCount = pb.changeCount
+    }
+
+    func remove(id: String) {
+        store.remove(id: id)
+    }
+
+    func clear() {
+        store.clear()
     }
 }
 #endif

@@ -6,6 +6,7 @@ public struct DownloadFileEntry: Equatable {
     public let name: String
     public let sizeBytes: Int64
     public let totalBytes: Int64?
+    public let explicitProgress: Double?
     public let modifiedAgeSeconds: TimeInterval?
     public let hasDownloadError: Bool
     public let isPartial: Bool
@@ -17,6 +18,7 @@ public struct DownloadFileEntry: Equatable {
         name: String,
         sizeBytes: Int64,
         totalBytes: Int64? = nil,
+        explicitProgress: Double? = nil,
         modifiedAgeSeconds: TimeInterval? = nil,
         hasDownloadError: Bool = false
     ) {
@@ -27,6 +29,11 @@ public struct DownloadFileEntry: Equatable {
             self.totalBytes = t
         } else {
             self.totalBytes = nil
+        }
+        if let ep = explicitProgress, ep.isFinite, ep >= 0, ep <= 1 {
+            self.explicitProgress = ep
+        } else {
+            self.explicitProgress = nil
         }
         self.modifiedAgeSeconds = modifiedAgeSeconds
         self.hasDownloadError = hasDownloadError
@@ -45,8 +52,10 @@ public struct DownloadFileEntry: Equatable {
     }
 
     public var progress: Double? {
-        guard let total = totalBytes, total > 0 else { return nil }
-        return min(1.0, max(0.0, Double(sizeBytes) / Double(total)))
+        if let total = totalBytes, total > 0 {
+            return min(1.0, max(0.0, Double(sizeBytes) / Double(total)))
+        }
+        return explicitProgress
     }
 }
 
