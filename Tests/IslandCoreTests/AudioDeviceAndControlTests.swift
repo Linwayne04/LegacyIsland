@@ -33,7 +33,7 @@ final class AudioDeviceAndControlTests: XCTestCase {
             notch: nil
         )
         let expanded = IslandPlacement.topCenteredLayout(in: display, expanded: true, mode: .audioOutputs)
-        XCTAssertEqual(expanded?.frame.width, 324)
-        XCTAssertEqual(expanded?.frame.height, 172)
+        XCTAssertEqual(expanded?.frame.width, 332)
+        XCTAssertEqual(expanded?.frame.height, 194)
     }
 }

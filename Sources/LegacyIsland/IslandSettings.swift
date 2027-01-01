@@ -125,6 +125,7 @@ final class IslandSettings: ObservableObject {
         static let showInputSourceHUD = "LegacyIsland.ShowInputSourceHUD"
         static let showCapsLockHUD = "LegacyIsland.ShowCapsLockHUD"
         static let showLowDiskAlert = "LegacyIsland.ShowLowDiskAlert"
+        static let showScreenshotAlerts = "LegacyIsland.ShowScreenshotAlerts"
     }
 
     var onChange: (() -> Void)?
@@ -270,6 +271,11 @@ final class IslandSettings: ObservableObject {
         set { defaults.set(newValue, forKey: Key.showLowDiskAlert); notifyChanged() }
     }
 
+    var showScreenshotAlerts: Bool {
+        get { defaults.object(forKey: Key.showScreenshotAlerts) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showScreenshotAlerts); notifyChanged() }
+    }
+
     func resetToDefaults() {
         let keys = [
             Key.topMenuBarMode, Key.autoRecollapse, Key.autoRecollapseDelay, Key.alarmTone,
@@ -278,7 +284,8 @@ final class IslandSettings: ObservableObject {
             Key.showVolumeMountAlerts, Key.showConnectivityAlerts, Key.enableGlobalHotkeys,
             Key.clickOutsideToCollapse, Key.hoverToPeek, Key.idleCapsuleWidth,
             Key.enableClipboardHistory, Key.showIdleDashboard, Key.showCalendarAlerts,
-            Key.showInputSourceHUD, Key.showCapsLockHUD, Key.showLowDiskAlert
+            Key.showInputSourceHUD, Key.showCapsLockHUD, Key.showLowDiskAlert,
+            Key.showScreenshotAlerts
         ]
         for k in keys { defaults.removeObject(forKey: k) }
         notifyChanged()

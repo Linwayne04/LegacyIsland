@@ -76,6 +76,72 @@ final class SystemAudioMonitor {
         return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, size, &mutableID) == noErr
     }
 
+    // 調整預設音訊輸出裝置音量（0.0...1.0），同時自動解除靜音。
+    @discardableResult
+    func setOutputVolume(_ scalar: Float) -> Bool {
+        guard let deviceID = defaultDeviceID(selector: kAudioHardwarePropertyDefaultOutputDevice) else { return false }
+        var clamped = Float32(min(1, max(0, scalar)))
+        let size = UInt32(MemoryLayout<Float32>.size)
+        var ok = false
+        for element in [kAudioObjectPropertyElementMain, 1, 2] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioObjectPropertyScopeOutput,
+                mElement: element
+            )
+            var settable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &addr),
+               AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+               settable.boolValue {
+                if AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &clamped) == noErr {
+                    ok = true
+                }
+            }
+        }
+        if ok && clamped > 0.005 {
+            var unmute: UInt32 = 0
+            for element in [kAudioObjectPropertyElementMain, 1] {
+                var addr = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyMute,
+                    mScope: kAudioObjectPropertyScopeOutput,
+                    mElement: element
+                )
+                var settable: DarwinBoolean = false
+                if AudioObjectHasProperty(deviceID, &addr),
+                   AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+                   settable.boolValue {
+                    _ = AudioObjectSetPropertyData(deviceID, &addr, 0, nil, UInt32(MemoryLayout<UInt32>.size), &unmute)
+                }
+            }
+        }
+        return ok
+    }
+
+    // 一鍵切換預設音訊輸出裝置靜音。
+    @discardableResult
+    func toggleOutputMute() -> Bool {
+        guard let deviceID = defaultDeviceID(selector: kAudioHardwarePropertyDefaultOutputDevice) else { return false }
+        let currentlyMuted = readMute(deviceID, scope: kAudioObjectPropertyScopeOutput)
+        var nextVal: UInt32 = currentlyMuted ? 0 : 1
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        for element in [kAudioObjectPropertyElementMain, 1] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: kAudioObjectPropertyScopeOutput,
+                mElement: element
+            )
+            var settable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &addr),
+               AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+               settable.boolValue {
+                if AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &nextVal) == noErr {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // 讀取預設輸入麥克風靜音狀態（優先查詢硬體 Mute，不支援時以輸入音量 == 0 判斷）。
     func readInputMicMute() -> InputMicMuteState? {
         guard let deviceID = defaultDeviceID(selector: kAudioHardwarePropertyDefaultInputDevice) else { return nil }
@@ -948,12 +1014,87 @@ final class ClipboardMonitor {
         lastChangeCount = pb.changeCount
     }
 
+    func togglePin(id: String) {
+        store.togglePin(id: id)
+    }
+
     func remove(id: String) {
         store.remove(id: id)
     }
 
-    func clear() {
-        store.clear()
+    func clear(keepPinned: Bool = true) {
+        store.clear(keepPinned: keepPinned)
+    }
+}
+
+// 輕量監控 macOS 原生截圖輸出目錄（預設 ~/Desktop，自動尊重 com.apple.screencapture location 偏好設定），
+// 僅在目錄 mtime 變動時掃描，零額外系統權限，按下 ⇧⌘3 / ⇧⌘4 立即彈出預覽與一鍵複製／AirDrop／加入托盤。
+final class ScreenshotFolderMonitor {
+    private let folderURL: URL
+    private var tracker = ScreenshotTracker()
+    private var lastDirMtime: Date?
+
+    init() {
+        let baseHome: String
+        if geteuid() == 0, let console = Self.consoleUserHome() {
+            baseHome = console
+        } else {
+            baseHome = NSHomeDirectory()
+        }
+        if let custom = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location"),
+           !custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let expanded = (custom as NSString).expandingTildeInPath
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue {
+                folderURL = URL(fileURLWithPath: expanded, isDirectory: true)
+            } else {
+                folderURL = URL(fileURLWithPath: baseHome).appendingPathComponent("Desktop", isDirectory: true)
+            }
+        } else {
+            folderURL = URL(fileURLWithPath: baseHome).appendingPathComponent("Desktop", isDirectory: true)
+        }
+    }
+
+    private static func consoleUserHome() -> String? {
+        var st = stat()
+        guard stat("/dev/console", &st) == 0,
+              let pw = getpwuid(st.st_uid),
+              let dir = pw.pointee.pw_dir else { return nil }
+        return String(cString: dir)
+    }
+
+    func poll() -> ScreenshotFileEntry? {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: folderURL.path),
+              let mtime = attrs[.modificationDate] as? Date else { return nil }
+        if lastDirMtime == mtime { return nil }
+        lastDirMtime = mtime
+
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? fm.contentsOfDirectory(
+            at: folderURL,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+
+        let wallNow = Date()
+        var entries: [ScreenshotFileEntry] = []
+        entries.reserveCapacity(urls.count)
+        for url in urls {
+            guard let vals = try? url.resourceValues(forKeys: Set(keys)),
+                  vals.isRegularFile == true else { continue }
+            let sz = Int64(vals.fileSize ?? 0)
+            let age = vals.contentModificationDate.map { max(0, wallNow.timeIntervalSince($0)) }
+            let isCapture = getxattr(url.path, "com.apple.metadata:kMDItemIsScreenCapture", nil, 0, 0, 0) > 0
+            entries.append(ScreenshotFileEntry(
+                path: url.path,
+                name: url.lastPathComponent,
+                sizeBytes: sz,
+                modifiedAgeSeconds: age,
+                isScreenCaptureMetadata: isCapture
+            ))
+        }
+        return tracker.update(entries: entries)
     }
 }
 #endif

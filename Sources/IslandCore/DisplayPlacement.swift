@@ -36,6 +36,7 @@ public enum TopCapsuleMode: Equatable {
     case audioOutputs
     case scratchpad
     case meeting
+    case screenshot
     case face
     case activity
 }
@@ -147,9 +148,9 @@ public enum IslandPlacement {
                 targetWidth = 340
                 targetHeight = 180
             case .audioOutputs:
-                // CoreAudio 音訊輸出裝置切換與麥克風靜音卡片。
-                targetWidth = 324
-                targetHeight = 172
+                // CoreAudio 音訊輸出裝置切換、即時音量滑桿與麥克風靜音卡片。
+                targetWidth = 332
+                targetHeight = 194
             case .scratchpad:
                 // 靈動島快速便條展開卡片。
                 targetWidth = 340
@@ -158,6 +159,10 @@ public enum IslandPlacement {
                 // 行事曆會議倒數與一鍵加入展開卡片。
                 targetWidth = 316
                 targetHeight = 116
+            case .screenshot:
+                // 即時截圖縮圖預覽與複製／AirDrop／加入托盤／移至垃圾桶卡片。
+                targetWidth = 340
+                targetHeight = 128
             case .face:
                 // iPhone Face ID 風格圓角方形掃描卡片。
                 targetWidth = 172
@@ -188,6 +193,8 @@ public enum IslandPlacement {
                 targetWidth = 156
             case .meeting:
                 targetWidth = 172
+            case .screenshot:
+                targetWidth = 164
             case .face:
                 targetWidth = 156
             case .activity:

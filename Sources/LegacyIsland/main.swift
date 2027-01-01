@@ -115,6 +115,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private let focusMonitor = FocusMonitor()
     private let screenRecordingMonitor = ScreenRecordingMonitor()
     private let downloadsMonitor = DownloadsFolderMonitor()
+    private let screenshotMonitor = ScreenshotFolderMonitor()
     private let connectivityMonitor = ConnectivityStatusMonitor()
     private let keepAwake = KeepAwakeController()
     private let perfReader = SystemPerfReader()
@@ -132,6 +133,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var lastConnectivity: ConnectivityState?
     private var activeDownload: DownloadIslandModel?
     private var activeDownloadExpiry: TimeInterval = 0
+    private var activeScreenshot: ScreenshotFileEntry?
+    private var activeScreenshotExpiry: TimeInterval = 0
     private var pendingRevealURL: URL?
     private var outsideClickMonitor: Any?
     private var hoverWorkItem: DispatchWorkItem?
@@ -181,6 +184,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onOpenDownload = { [weak self] in self?.openActiveDownload() }
         viewModel.onDismissDownload = { [weak self] in self?.dismissActiveDownload() }
         viewModel.onCopyClipboardEntry = { [weak self] entry in self?.copyClipboardEntry(entry) }
+        viewModel.onToggleClipboardPin = { [weak self] id in self?.toggleClipboardPin(id) }
+        viewModel.onRemoveClipboardEntry = { [weak self] id in self?.removeClipboardEntry(id) }
         viewModel.onClearClipboard = { [weak self] in self?.clearClipboardHistory() }
         viewModel.onQuickStartPomodoro = { [weak self] in self?.startTimer(label: "番茄鐘", minutes: 25) }
         viewModel.onQuickStartTimer = { [weak self] mins in
@@ -192,15 +197,23 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onQuickToggleKeepAwake = { [weak self] in self?.toggleKeepAwake() }
         viewModel.onToggleAudioOutputs = { [weak self] in self?.toggleAudioOutputs() }
         viewModel.onSelectAudioOutput = { [weak self] id in self?.selectAudioOutput(id) }
+        viewModel.onSetOutputVolume = { [weak self] v in self?.setSystemOutputVolume(v) }
+        viewModel.onToggleOutputMute = { [weak self] in self?.toggleSystemOutputMute() }
         viewModel.onToggleMicMute = { [weak self] in self?.toggleMicMute() }
         viewModel.onToggleScratchpad = { [weak self] in self?.toggleScratchpad() }
         viewModel.onOpenStorageFinder = { [weak self] in self?.openTrashOrStorage() }
         viewModel.onScratchpadChanged = { [weak self] text in self?.updateScratchpad(text) }
         viewModel.onCopyScratchpad = { [weak self] in self?.copyScratchpad() }
+        viewModel.onCopyCalcResult = { [weak self] result in self?.copyCalcResult(result) }
         viewModel.onClearScratchpad = { [weak self] in self?.clearScratchpad() }
         viewModel.onJoinMeeting = { [weak self] in self?.joinUpcomingMeeting() }
         viewModel.onOpenCalendarApp = { [weak self] in self?.openCalendarApp() }
         viewModel.onDismissMeeting = { [weak self] in self?.dismissUpcomingMeeting() }
+        viewModel.onCopyScreenshot = { [weak self] in self?.copyScreenshotImage() }
+        viewModel.onAirDropScreenshot = { [weak self] in self?.airDropScreenshot() }
+        viewModel.onAddScreenshotToShelf = { [weak self] in self?.addScreenshotToShelf() }
+        viewModel.onTrashScreenshot = { [weak self] in self?.trashScreenshot() }
+        viewModel.onDismissScreenshot = { [weak self] in self?.dismissScreenshot() }
         scratchpadStore = ScratchpadStore(text: scratchpadPersistence.load())
         viewModel.scratchpadText = scratchpadStore.text
         calendarMonitor.onStoreChanged = { [weak self] in
@@ -346,6 +359,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.clipboardEntries = self.clipboardMonitor.store.entries
             self.viewModel.showClipboard = self.showClipboard
             self.viewModel.audioOutputs = self.audioOutputDevices
+            self.viewModel.outputVolume = Double(self.lastAudio?.volume ?? 0.5)
+            self.viewModel.outputMuted = self.lastAudio?.isMuted ?? false
             self.viewModel.showAudioOutputs = self.showAudioOutputs
             self.viewModel.micMuteState = self.micMuteState
             self.viewModel.showScratchpad = self.showScratchpad
@@ -354,6 +369,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             let wallNow = Date().timeIntervalSince1970
             self.viewModel.meetingCompactStatus = self.upcomingMeeting?.compactStatus(now: wallNow) ?? ""
             self.viewModel.meetingDetailText = self.upcomingMeeting?.detailText(now: wallNow) ?? ""
+            self.viewModel.activeScreenshot = self.activeScreenshot
             self.viewModel.keepAwakeActive = self.keepAwake.isActive
             self.viewModel.keepAwakeRemaining = self.keepAwake.remainingMinutesText(now: self.now)
             self.viewModel.showIdleDashboard = self.settings.showIdleDashboard
@@ -540,12 +556,16 @@ final class Controller: NSObject, NSApplicationDelegate {
             toggle()
         case .toggleShelf:
             toggleShelf()
+        case .toggleClipboard:
+            toggleClipboard()
         case .toggleAudioOutputs:
             toggleAudioOutputs()
         case .toggleMicMute:
             toggleMicMute()
         case .toggleScratchpad:
             toggleScratchpad()
+        case .toggleKeepAwake:
+            toggleKeepAwake()
         case .timerStart:
             if let duration = cmd.duration {
                 startTimer(label: cmd.label?.isEmpty == false ? cmd.label! : "計時器", seconds: duration)
@@ -599,6 +619,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         if activeDownload != nil && activeDownloadExpiry > 0 && now >= activeDownloadExpiry && !expanded {
             activeDownload = nil
             activeDownloadExpiry = 0
+            render(animate: true)
+        }
+        if activeScreenshot != nil && activeScreenshotExpiry > 0 && now >= activeScreenshotExpiry && !expanded {
+            activeScreenshot = nil
+            activeScreenshotExpiry = 0
             render(animate: true)
         }
         if now - lastMediaPoll >= 2 {
@@ -687,6 +712,11 @@ final class Controller: NSObject, NSApplicationDelegate {
                     didWarnLowDisk = false
                 }
             }
+        }
+        if settings.showScreenshotAlerts, let shot = screenshotMonitor.poll() {
+            activeScreenshot = shot
+            activeScreenshotExpiry = now + 10.0
+            render(animate: true)
         }
         if settings.showDownloadAlerts && now - lastDownloadPoll >= 0.5 {
             lastDownloadPoll = now
@@ -1097,10 +1127,77 @@ final class Controller: NSObject, NSApplicationDelegate {
         submit(Activity(id: "clipboard-copied", kind: .system, title: "已拷貝至剪貼簿", detail: entry.preview, ttl: 2.2))
         render(animate: true)
     }
+    private func toggleClipboardPin(_ id: String) {
+        clipboardMonitor.togglePin(id: id)
+        render(animate: false)
+    }
+    private func removeClipboardEntry(_ id: String) {
+        clipboardMonitor.remove(id: id)
+        render(animate: false)
+    }
     private func clearClipboardHistory() {
-        clipboardMonitor.clear()
-        showClipboard = false
+        clipboardMonitor.clear(keepPinned: true)
+        if clipboardMonitor.store.isEmpty {
+            showClipboard = false
+            expanded = false
+        }
+        render(animate: true)
+    }
+    private func setSystemOutputVolume(_ value: Double) {
+        let clamped = Float(min(1, max(0, value)))
+        if audioMonitor.setOutputVolume(clamped) {
+            lastAudio = audioMonitor.read()
+            viewModel.outputVolume = Double(lastAudio?.volume ?? clamped)
+            viewModel.outputMuted = lastAudio?.isMuted ?? false
+        }
+    }
+    private func toggleSystemOutputMute() {
+        if audioMonitor.toggleOutputMute() {
+            lastAudio = audioMonitor.read()
+            viewModel.outputVolume = Double(lastAudio?.volume ?? 0)
+            viewModel.outputMuted = lastAudio?.isMuted ?? false
+        }
+    }
+    private func copyCalcResult(_ result: String) {
+        clipboardMonitor.copyBack(result)
+        submit(Activity(id: "clipboard-copied", kind: .system, title: "計算結果已複製", detail: result, ttl: 2.2))
+        render(animate: true)
+    }
+    private func copyScreenshotImage() {
+        guard let shot = activeScreenshot, let img = NSImage(contentsOfFile: shot.path) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([img])
+        dismissScreenshot()
+        submit(Activity(id: "clipboard-copied", kind: .system, title: "截圖已複製", detail: shot.name, ttl: 2.4))
+    }
+    private func airDropScreenshot() {
+        guard let shot = activeScreenshot, let svc = NSSharingService(named: .sendViaAirDrop) else { return }
+        let url = URL(fileURLWithPath: shot.path)
+        dismissScreenshot()
+        NSApp.activate(ignoringOtherApps: true)
+        svc.perform(withItems: [url])
+    }
+    private func addScreenshotToShelf() {
+        guard let shot = activeScreenshot else { return }
+        _ = shelf.add(paths: [shot.path], now: now)
+        dismissScreenshot()
+        showShelf = true
+        expanded = true
+        render(animate: true)
+    }
+    private func trashScreenshot() {
+        guard let shot = activeScreenshot else { return }
+        let url = URL(fileURLWithPath: shot.path)
+        try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        dismissScreenshot()
+        submit(Activity(id: "screenshot-trash", kind: .system, title: "截圖已移至垃圾桶", detail: shot.name, ttl: 2.4))
+    }
+    private func dismissScreenshot() {
+        activeScreenshot = nil
+        activeScreenshotExpiry = 0
         expanded = false
+        expandedByHover = false
         render(animate: true)
     }
     @objc private func toggleKeepAwake() {
@@ -1359,6 +1456,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func resolveCapsuleMode() -> TopCapsuleMode {
         if activeFaceEvent != nil { return .face }
         if activeDownload != nil { return .timer } // 收合 160pt 精簡進度環膠囊，展開 316×112pt 完整顯示檔名與按鈕
+        if activeScreenshot != nil { return .screenshot }
         if showScratchpad { return .scratchpad }
         if showAudioOutputs { return .audioOutputs }
         if showClipboard { return .clipboard }

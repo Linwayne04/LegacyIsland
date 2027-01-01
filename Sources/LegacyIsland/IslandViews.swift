@@ -32,6 +32,8 @@ final class IslandViewModel: ObservableObject {
     @Published var clipboardEntries: [ClipboardEntry] = []
     @Published var showClipboard: Bool = false
     @Published var audioOutputs: [AudioOutputDeviceItem] = []
+    @Published var outputVolume: Double = 0.5
+    @Published var outputMuted: Bool = false
     @Published var showAudioOutputs: Bool = false
     @Published var micMuteState: InputMicMuteState? = nil
     @Published var showScratchpad: Bool = false
@@ -39,6 +41,7 @@ final class IslandViewModel: ObservableObject {
     @Published var upcomingMeeting: UpcomingMeeting? = nil
     @Published var meetingCompactStatus: String = ""
     @Published var meetingDetailText: String = ""
+    @Published var activeScreenshot: ScreenshotFileEntry? = nil
     @Published var keepAwakeActive: Bool = false
     @Published var keepAwakeRemaining: String? = nil
     @Published var showIdleDashboard: Bool = true
@@ -70,6 +73,8 @@ final class IslandViewModel: ObservableObject {
     var onOpenDownload: () -> Void = {}
     var onDismissDownload: () -> Void = {}
     var onCopyClipboardEntry: (ClipboardEntry) -> Void = { _ in }
+    var onToggleClipboardPin: (String) -> Void = { _ in }
+    var onRemoveClipboardEntry: (String) -> Void = { _ in }
     var onClearClipboard: () -> Void = {}
     var onQuickStartPomodoro: () -> Void = {}
     var onQuickStartTimer: (Int) -> Void = { _ in }
@@ -78,15 +83,23 @@ final class IslandViewModel: ObservableObject {
     var onQuickToggleKeepAwake: () -> Void = {}
     var onToggleAudioOutputs: () -> Void = {}
     var onSelectAudioOutput: (UInt32) -> Void = { _ in }
+    var onSetOutputVolume: (Double) -> Void = { _ in }
+    var onToggleOutputMute: () -> Void = {}
     var onToggleMicMute: () -> Void = {}
     var onToggleScratchpad: () -> Void = {}
     var onOpenStorageFinder: () -> Void = {}
     var onScratchpadChanged: (String) -> Void = { _ in }
     var onCopyScratchpad: () -> Void = {}
+    var onCopyCalcResult: (String) -> Void = { _ in }
     var onClearScratchpad: () -> Void = {}
     var onJoinMeeting: () -> Void = {}
     var onOpenCalendarApp: () -> Void = {}
     var onDismissMeeting: () -> Void = {}
+    var onCopyScreenshot: () -> Void = {}
+    var onAirDropScreenshot: () -> Void = {}
+    var onAddScreenshotToShelf: () -> Void = {}
+    var onTrashScreenshot: () -> Void = {}
+    var onDismissScreenshot: () -> Void = {}
 }
 
 // 靈動島標準液態彈簧參數（仿 iPhone Dynamic Island 展開過衝與回彈，以及 ControlCenter LiveActivity 動效）。
@@ -561,10 +574,12 @@ private struct DownloadCapsuleView: View {
     }
 }
 
-// 剪貼簿歷史展開面板（點擊項目直接回寫剪貼簿，自動略過密碼管理器標記內容）。
+// 剪貼簿歷史展開面板（點擊項目直接回寫剪貼簿，支援釘選置頂、單筆刪除，自動略過密碼管理器標記內容）。
 private struct ClipboardHistoryView: View {
     let entries: [ClipboardEntry]
     let onCopy: (ClipboardEntry) -> Void
+    let onTogglePin: (String) -> Void
+    let onRemove: (String) -> Void
     let onClear: () -> Void
 
     var body: some View {
@@ -578,8 +593,8 @@ private struct ClipboardHistoryView: View {
                 Spacer(minLength: 0)
                 if !entries.isEmpty {
                     Button(action: onClear) {
-                        Text("清除")
-                            .font(.system(size: 11, weight: .medium))
+                        Text(entries.contains(where: \.isPinned) && entries.contains(where: { !$0.isPinned }) ? "清未釘選" : "清除")
+                            .font(.system(size: 10.5, weight: .medium))
                             .foregroundColor(.white.opacity(0.75))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
@@ -603,28 +618,39 @@ private struct ClipboardHistoryView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 5) {
                         ForEach(entries.prefix(6)) { entry in
-                            Button(action: { onCopy(entry) }) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: entry.isURL ? "link" : "text.alignleft")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundColor(entry.isURL ? .cyan : .white.opacity(0.7))
-                                        .frame(width: 14)
-                                    Text(entry.preview)
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(.white.opacity(0.92))
-                                        .lineLimit(1)
-                                        .truncationMode(.tail)
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "doc.on.doc")
-                                        .font(.system(size: 10))
-                                        .foregroundColor(.white.opacity(0.45))
+                            HStack(spacing: 6) {
+                                Button(action: { onCopy(entry) }) {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: entry.isPinned ? "pin.fill" : (entry.isURL ? "link" : "text.alignleft"))
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(entry.isPinned ? .yellow : (entry.isURL ? .cyan : .white.opacity(0.7)))
+                                            .frame(width: 14)
+                                        Text(entry.preview)
+                                            .font(.system(size: 11.5))
+                                            .foregroundColor(.white.opacity(0.92))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: 0)
+                                    }
                                 }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(Color.white.opacity(0.09))
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .buttonStyle(.plain)
+
+                                Button(action: { onTogglePin(entry.id) }) {
+                                    Image(systemName: entry.isPinned ? "pin.slash" : "pin")
+                                        .font(.system(size: 9.5))
+                                        .foregroundColor(entry.isPinned ? .yellow : .white.opacity(0.45))
+                                }.buttonStyle(.plain)
+
+                                Button(action: { onRemove(entry.id) }) {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9))
+                                        .foregroundColor(.white.opacity(0.4))
+                                }.buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(entry.isPinned ? Color.yellow.opacity(0.11) : Color.white.opacity(0.09))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                     }
                 }
@@ -687,14 +713,16 @@ private struct DarkScratchpadEditor: NSViewRepresentable {
     }
 }
 
-// 靈動島快速便條展開面板（⌃⌥N 隨時記下待辦或臨時文字，自動持久化本機，支援一鍵複製與清空）。
+// 靈動島快速便條展開面板（⌃⌥N 隨時記下待辦或臨時文字，內建即時四則與單位換算結果膠囊，支援一鍵複製與清空）。
 private struct ScratchpadPanelView: View {
     @Binding var text: String
     let onChange: (String) -> Void
     let onCopyAll: () -> Void
+    let onCopyCalc: (String) -> Void
     let onClear: () -> Void
 
     var body: some View {
+        let calcResult = QuickExpressionEvaluator.evaluateLastLine(of: text)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Image(systemName: "note.text")
@@ -702,9 +730,21 @@ private struct ScratchpadPanelView: View {
                     .foregroundColor(.yellow)
                 Text("快速便條")
                     .font(.system(size: 12, weight: .semibold))
-                Text("\(text.count) 字")
-                    .font(.system(size: 10, design: .rounded).monospacedDigit())
-                    .foregroundColor(.white.opacity(0.5))
+                if let res = calcResult {
+                    Button(action: { onCopyCalc(res.formatted) }) {
+                        Text("= \(res.formatted)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.92))
+                            .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+                } else {
+                    Text("\(text.count) 字")
+                        .font(.system(size: 10, design: .rounded).monospacedDigit())
+                        .foregroundColor(.white.opacity(0.5))
+                }
                 Spacer(minLength: 0)
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button(action: onCopyAll) {
@@ -734,6 +774,112 @@ private struct ScratchpadPanelView: View {
                 .background(Color.white.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+    }
+}
+
+// 即時截圖預覽膠囊（按下 ⇧⌘3 / ⇧⌘4 立即顯示縮圖，支援拖曳分享、一鍵複製圖片、AirDrop、加入托盤與移至垃圾桶）。
+private struct ScreenshotCapsuleView: View {
+    let shot: ScreenshotFileEntry
+    let expanded: Bool
+    let privacy: PrivacyState
+    let isScreenRecording: Bool
+    let onCopyImage: () -> Void
+    let onAirDrop: () -> Void
+    let onAddToShelf: () -> Void
+    let onTrash: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let url = URL(fileURLWithPath: shot.path)
+        let previewImg = NSImage(contentsOfFile: shot.path)
+        if expanded {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 10) {
+                    Group {
+                        if let img = previewImg {
+                            Image(nsImage: img)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            Image(systemName: "photo")
+                                .font(.system(size: 16))
+                                .foregroundColor(.cyan)
+                        }
+                    }
+                    .frame(width: 52, height: 36)
+                    .background(Color.white.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .onDrag {
+                        NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(shot.name)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("新截圖 · \(ByteRateFormatter.formatBytes(shot.sizeBytes)) · 可拖曳分享")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.cyan.opacity(0.9))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.65))
+                            .padding(6)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Circle())
+                    }.buttonStyle(.plain)
+                }
+
+                HStack(spacing: 6) {
+                    actionChip(icon: "doc.on.doc.fill", title: "複製圖片", fg: .black, bg: .cyan.opacity(0.92), action: onCopyImage)
+                    actionChip(icon: "paperplane.fill", title: "AirDrop", fg: .white, bg: .white.opacity(0.16), action: onAirDrop)
+                    actionChip(icon: "tray.and.arrow.down.fill", title: "托盤", fg: .white, bg: .white.opacity(0.16), action: onAddToShelf)
+                    Spacer(minLength: 0)
+                    actionChip(icon: "trash.fill", title: "刪除", fg: .red, bg: .red.opacity(0.18), action: onTrash)
+                }
+            }
+        } else {
+            HStack(spacing: 0) {
+                if let img = previewImg {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 20, height: 14)
+                        .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                } else {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.cyan)
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    Text("新截圖")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(.cyan)
+                        .lineLimit(1)
+                    PrivacyDotsView(privacy: privacy, isScreenRecording: isScreenRecording)
+                }
+            }
+        }
+    }
+
+    private func actionChip(icon: String, title: String, fg: Color, bg: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: icon).font(.system(size: 9.5, weight: .semibold))
+                Text(title).font(.system(size: 10.5, weight: .semibold))
+            }
+            .foregroundColor(fg)
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 4)
+            .background(bg)
+            .clipShape(Capsule())
+        }.buttonStyle(.plain)
     }
 }
 
@@ -829,11 +975,15 @@ private struct MeetingCapsuleView: View {
     }
 }
 
-// CoreAudio 音訊輸出裝置切換與一鍵麥克風靜音展開面板。
+// CoreAudio 音訊輸出裝置切換、即時輸出音量滑桿與一鍵麥克風靜音展開面板。
 private struct AudioOutputPickerView: View {
     let devices: [AudioOutputDeviceItem]
+    let outputVolume: Double
+    let outputMuted: Bool
     let micState: InputMicMuteState?
     let onSelect: (UInt32) -> Void
+    let onSetVolume: (Double) -> Void
+    let onToggleOutputMute: () -> Void
     let onToggleMicMute: () -> Void
 
     var body: some View {
@@ -862,6 +1012,34 @@ private struct AudioOutputPickerView: View {
                     .buttonStyle(.plain)
                 }
             }
+
+            // 系統即時音量滑桿與一鍵靜音
+            HStack(spacing: 8) {
+                Button(action: onToggleOutputMute) {
+                    Image(systemName: outputMuted || outputVolume <= 0.005 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(outputMuted ? .orange : .white.opacity(0.85))
+                        .frame(width: 16)
+                }.buttonStyle(.plain)
+
+                Slider(
+                    value: Binding(
+                        get: { outputMuted ? 0 : outputVolume },
+                        set: { onSetVolume($0) }
+                    ),
+                    in: 0...1
+                )
+                .controlSize(.mini)
+
+                Text("\(Int(((outputMuted ? 0 : outputVolume) * 100).rounded()))%")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundColor(.white.opacity(0.75))
+                    .frame(width: 30, alignment: .trailing)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.white.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             if devices.isEmpty {
                 Text("目前找不到可用音訊輸出裝置")
@@ -1179,7 +1357,7 @@ struct IslandView: View {
     private var attached: Bool { model.notchWidth != nil && !model.insideNotch }
 
     private var isSplitMusicTimer: Bool {
-        model.faceEvent == nil && model.downloadState == nil && !model.showClipboard && !model.showAudioOutputs && !model.showScratchpad && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
+        model.faceEvent == nil && model.downloadState == nil && model.activeScreenshot == nil && !model.showClipboard && !model.showAudioOutputs && !model.showScratchpad && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
     }
 
     private var spokenDetail: String {
@@ -1236,6 +1414,7 @@ struct IslandView: View {
         case "input-source": return "globe"
         case "caps-lock": return item.title.contains("開啟") ? "capslock.fill" : "capslock"
         case "disk-low": return "externaldrive.badge.exclamationmark"
+        case "screenshot-trash": return "trash.fill"
         case "audio-vol": return "speaker.wave.2.fill"
         case "audio-mute": return item.title.contains("已靜音") ? "speaker.slash.fill" : "speaker.wave.2.fill"
         case "bt-audio": return "headphones"
@@ -1279,6 +1458,7 @@ struct IslandView: View {
         case "input-source": return .cyan
         case "caps-lock": return item.title.contains("開啟") ? .yellow : .white.opacity(0.75)
         case "disk-low": return .orange
+        case "screenshot-trash": return .orange
         case "audio-mute": return item.title.contains("已靜音") ? .orange : .white.opacity(0.9)
         case "bt-audio": return .cyan
         case "battery", "battery-charge", "battery-low":
@@ -1597,6 +1777,20 @@ struct IslandView: View {
             )
             .id("dl-\(model.expanded)")
             .transition(.liveActivityMorph)
+        } else if let shot = model.activeScreenshot {
+            ScreenshotCapsuleView(
+                shot: shot,
+                expanded: model.expanded,
+                privacy: model.privacy,
+                isScreenRecording: model.isScreenRecording,
+                onCopyImage: model.onCopyScreenshot,
+                onAirDrop: model.onAirDropScreenshot,
+                onAddToShelf: model.onAddScreenshotToShelf,
+                onTrash: model.onTrashScreenshot,
+                onDismiss: model.onDismissScreenshot
+            )
+            .id("shot-\(model.expanded)")
+            .transition(.liveActivityMorph)
         } else if model.showScratchpad {
             ScratchpadPanelView(
                 text: Binding(
@@ -1605,14 +1799,19 @@ struct IslandView: View {
                 ),
                 onChange: model.onScratchpadChanged,
                 onCopyAll: model.onCopyScratchpad,
+                onCopyCalc: model.onCopyCalcResult,
                 onClear: model.onClearScratchpad
             )
             .transition(.liveActivityMorph)
         } else if model.showAudioOutputs {
             AudioOutputPickerView(
                 devices: model.audioOutputs,
+                outputVolume: model.outputVolume,
+                outputMuted: model.outputMuted,
                 micState: model.micMuteState,
                 onSelect: model.onSelectAudioOutput,
+                onSetVolume: model.onSetOutputVolume,
+                onToggleOutputMute: model.onToggleOutputMute,
                 onToggleMicMute: model.onToggleMicMute
             )
             .transition(.liveActivityMorph)
@@ -1620,6 +1819,8 @@ struct IslandView: View {
             ClipboardHistoryView(
                 entries: model.clipboardEntries,
                 onCopy: model.onCopyClipboardEntry,
+                onTogglePin: model.onToggleClipboardPin,
+                onRemove: model.onRemoveClipboardEntry,
                 onClear: model.onClearClipboard
             )
             .transition(.liveActivityMorph)
@@ -1674,7 +1875,7 @@ struct IslandView: View {
 
     @ViewBuilder
     private func cardView(shape: IslandShape, fillColor: Color) -> some View {
-        let isCompactPill = !model.expanded && model.faceEvent == nil && activity == nil && (model.downloadState != nil || model.nowPlaying != nil || model.timerState != nil || model.upcomingMeeting != nil || !model.shelfItems.isEmpty)
+        let isCompactPill = !model.expanded && model.faceEvent == nil && activity == nil && (model.downloadState != nil || model.activeScreenshot != nil || model.nowPlaying != nil || model.timerState != nil || model.upcomingMeeting != nil || !model.shelfItems.isEmpty)
         let baseHPad: CGFloat = model.expanded ? 18 : (isCompactPill ? 8 : 12)
         let hPad: CGFloat = baseHPad + (attached && model.expanded ? IslandPlacement.flareWidth : 0)
         ZStack {

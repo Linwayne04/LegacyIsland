@@ -11,9 +11,12 @@ private func printUsage() {
       islandctl face '<face JSON>'
       islandctl toggle
       islandctl shelf
+      islandctl clipboard
       islandctl audio
       islandctl mic-mute
       islandctl note
+      islandctl keep-awake
+      islandctl calc '<expression or unit conversion>'
       islandctl timer start <duration: 90 | 5m | 25m | 1h30m> [label]
       islandctl timer pause
       islandctl timer cancel
@@ -53,6 +56,9 @@ case "toggle":
 case "shelf":
     postControl(IslandControlCommand(action: .toggleShelf))
 
+case "clipboard":
+    postControl(IslandControlCommand(action: .toggleClipboard))
+
 case "audio":
     postControl(IslandControlCommand(action: .toggleAudioOutputs))
 
@@ -61,6 +67,22 @@ case "mic-mute":
 
 case "note":
     postControl(IslandControlCommand(action: .toggleScratchpad))
+
+case "keep-awake":
+    postControl(IslandControlCommand(action: .toggleKeepAwake))
+
+case "calc":
+    guard args.count >= 3 else {
+        fputs("Usage: islandctl calc '(1440 - 176) / 2'\n", stderr)
+        exit(2)
+    }
+    let expr = args[2...].joined(separator: " ")
+    guard let res = QuickExpressionEvaluator.evaluate(expr) else {
+        fputs("Unable to evaluate expression: \(expr)\n", stderr)
+        exit(2)
+    }
+    print(res.formatted)
+    exit(0)
 
 case "timer":
     guard args.count >= 3 else { printUsage(); exit(2) }

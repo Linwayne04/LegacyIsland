@@ -155,6 +155,7 @@ private struct PreferencesView: View {
                 }
                 Group {
                     Toggle("瀏覽器下載進度環、暫停與完成提示（~/Downloads）", isOn: $settings.showDownloadAlerts)
+                    Toggle("截圖即時預覽與一鍵複製／AirDrop（⇧⌘3 / ⇧⌘4）", isOn: $settings.showScreenshotAlerts)
                     Toggle("外接磁碟／DMG 掛載與退出提示", isOn: $settings.showVolumeMountAlerts)
                     Toggle("螢幕鏡像（AirPlay）與個人熱點提示", isOn: $settings.showConnectivityAlerts)
                     Toggle("Wi-Fi 網路連線與斷線切換", isOn: $settings.showWiFiAlerts)

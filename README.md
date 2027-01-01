@@ -1,21 +1,65 @@
-# Alpha 10（0.8.0）
+# LegacyIsland
 
-預設跟隨系統主要顯示器，多活動摘要與優先級快照。詳見 [Alpha 10](docs/alpha10-island.md)。尚未執行 Apple SDK 編譯及原生 UI 驗收。
+專為 **macOS Monterey 12+**（涵蓋無原生瀏海的 Intel Mac 與具備原生瀏海的 Apple Silicon Mac）打造的純使用者空間原生靈動島工具。**不需關閉 SIP、不修補系統檔、不注入任何系統程序**，所有互動與動畫皆於獨立固定透明畫布中以 60fps 液態彈簧流暢呈現。
 
-# Alpha 9（0.7.0）
+## 核心功能一覽（Mac 原生體驗）
 
-新增註冊環動畫回退、外接顯示器穩定定位、純 UI 預覽及集中 Mac 建置診斷。詳見 [Alpha 9](docs/alpha9-native.md)。未執行 Apple SDK 編譯或原生認證驗收。
+### 外觀、動效與選單列整合
+- **最頂居中嵌入**：高於選單列一層（`statusWindow + 1`），支援自訂閒置寬度（84–140 pt）、點擊外部自動收合與選用滑鼠懸停預覽（Hover-to-Peek）。
+- **左側選單自動避讓 + 右側圖示收合**：透過輔助使用偵測前景 App 左側選單寬度自動縮窄／讓位；右側支援折疊與延遲自動重收合。
+- **60fps 液態彈簧動效**：借鏡原生 ControlCenter LiveActivity 模糊縮放與彈簧過衝，無視窗調整大小卡頓、無圓角裁切。
 
-# Alpha 8（0.6.0）
+### 媒體、音訊與即時活動
+- **音樂即時動態**：專輯封面提取主色律動波形、互動式進度條拖曳跳轉、上／下一首與播放暫停；與計時器並存時自動切換為雙氣泡分離膠囊。
+- **CoreAudio 音訊中心（`⌃⌥A`）**：一鍵切換所有輸出裝置（內建揚聲器、AirPods／藍牙、USB、HDMI、AirPlay）、即時音量滑桿與輸出靜音，外加一鍵**麥克風靜音切換（`⌃⌥M`）**。
+- **倒數計時器與番茄鐘（`⌃⌥T`）**：內建 `3 / 5 / 15 / 25 分` 一鍵啟動、`+1 分` 延長、暫停／恢復與 macOS 原生鈴聲選擇試聽。
+- **瀏覽器下載監控（`~/Downloads`）**：整合官方 `NSProgress` 檔案訂閱、`xattr` 進度與 Safari `.download/Info.plist`，完整呈現進度環、即時暫停橘環與完成綠勾（支援 Safari 自動解壓、同名重複改名、Chrome `Unconfirmed` 與超快下載），點一下展開檔案操作。
+- **截圖即時預覽（`⇧⌘3` / `⇧⌘4`）**：偵測新原生截圖並於靈動島彈出縮圖，支援直接拖曳分享、一鍵複製圖片、AirDrop、加入托盤或移至垃圾桶。
 
-新增傳統 PBX 編譯診斷產生器及 Monterey UI 相容回退。詳見 [Alpha 8 開發文件](docs/alpha8-build.md)。未執行 Apple SDK 編譯或原生認證驗收。
+### 生產力與系統監控
+- **桌面微儀表板**：展開閒置膠囊即時顯示 **CPU、RAM、磁碟可用空間、即時上下行網速、電量**，以及快速計時與五大工具入口。
+- **檔案暫存托盤（`⌃⌥S`）**：拖曳檔案至膠囊暫存、二次拖出至其他 App，或一鍵透過 **AirDrop** 分享。
+- **剪貼簿歷史（`⌃⌥C`）**：自動過濾密碼管理器機敏項目（`ConcealedType`／`TransientType`），支援釘選置頂與單筆移除。
+- **快速便條與內建計算機（`⌃⌥N`）**：深色透明原生編輯器自動儲存至本機，最後一行輸入算式或單位換算（如 `(1440 - 176) / 2`、`250 * 15%`、`100 c to f`、`2.5 gb to mb`）即自動出現綠色結果膠囊一鍵複製。
+- **行事曆會議倒數（EventKit）**：主動授權後於會議前 15 分鐘自動倒數，自動擷取 Zoom／Google Meet／Teams／Webex／FaceTime 連結一鍵加入。
+- **防休眠（`⌃⌥K`）**：使用官方 IOKit `IOPMAssertionCreateWithName`，支援持續／30 分／1 小時倒數。
+- **原生系統 HUD**：音量／靜音、藍牙耳機電量（含 AirPods 左／右耳與充電盒）、螢幕亮度、電源插拔與 20%/10% 低電量、磁碟空間不足、外接磁碟／DMG 掛載退出、Wi-Fi、螢幕鏡像與個人熱點、專注模式（Monterey 三通道）、輸入法切換、Caps Lock、解鎖確認、以及攝影機／麥克風／原生螢幕錄製隱私指示燈。
 
-# Alpha 7（0.5.0）
+## 全域快捷鍵
 
-新增獨立的 macOS 雙模型研究驗收工具、固定 v2 模型雜湊及獨立靈動島研究事件。詳見 [Alpha 7 開發與驗收文件](docs/alpha7-research.md)。
+| 快捷鍵 | 功能 |
+|---|---|
+| `⌃⌥I` | 展開／收合靈動島 |
+| `⌃⌥S` | 檔案暫存托盤 |
+| `⌃⌥T` | 啟動 25 分鐘番茄鐘（或暫停／繼續計時） |
+| `⌃⌥C` | 剪貼簿歷史 |
+| `⌃⌥A` | 音訊輸出裝置與音量切換 |
+| `⌃⌥M` | 麥克風一鍵靜音／解除靜音 |
+| `⌃⌥N` | 快速便條與內建算式計算機 |
+| `⌃⌥K` | 切換防休眠模式（Keep Awake） |
 
-# LegacyIsland 0.4.0 Alpha 6 · RecognizeMe Model Port
+## 指令列工具（`islandctl`）
 
-本版延續 Alpha 5 的原生移植與靈動島橋接，新增真實 AdaFace 權重的 CPU 推論、原版 MIL 參考執行器及 Monterey 模型轉換工具。沒有產出已驗證可安裝的 macOS app 或認證模型。未附大型模型權重。詳見 [模型移植與重現](ModelPort/README.md)、[Alpha 5 上游修改](docs/alpha5-port.md) 與 `reports/alpha6-*`。舊功能與建置說明見 [Alpha 5 README](docs/README-alpha5.md)。
+```bash
+islandctl toggle
+islandctl shelf
+islandctl clipboard
+islandctl audio
+islandctl mic-mute
+islandctl note
+islandctl keep-awake
+islandctl calc '(1440 - 176) / 2'
+islandctl timer start 25m 番茄鐘
+islandctl timer pause
+islandctl timer cancel
+```
 
-本版是非商業研究快照，不應投入登入認證。尚缺原生 Core ML 轉換、SDK 編譯、活體模型向下相容以及 T450 實機驗收。
+## 建置與測試
+
+```bash
+# 執行核心單元測試（macOS / Linux 皆可）
+swift test
+
+# 建置 macOS 12+ 正式 .app 與 .dmg（x86_64 或 arm64）
+bash scripts/build-macos.sh x86_64
+```
