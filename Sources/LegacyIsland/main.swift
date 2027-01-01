@@ -79,6 +79,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var alarmSound: NSSound?
     private var previewSound: NSSound?
     private var lastMediaPoll: TimeInterval = 0
+    private var lastDownloadPoll: TimeInterval = 0
     private var lastSlowSystemPoll: TimeInterval = 0
     private var privacy: PrivacyState = .inactive
     private var isScreenRecording = false
@@ -547,6 +548,48 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
             lastBrightness = b
         }
+        if settings.showDownloadAlerts && now - lastDownloadPoll >= 1.0 {
+            lastDownloadPoll = now
+            switch downloadsMonitor.poll(now: now) {
+            case .active(let dl):
+                let suffix = dl.activeCount > 1 ? " 等 \(dl.activeCount) 項" : ""
+                let next = DownloadIslandModel(
+                    fileName: dl.displayName + suffix,
+                    filePath: dl.path,
+                    compactStatus: dl.compactStatus,
+                    detailText: dl.detailText,
+                    progress: dl.progress,
+                    isPaused: dl.isPaused,
+                    isCompleted: false
+                )
+                if activeDownload != next {
+                    activeDownload = next
+                    activeDownloadExpiry = now + 5.0
+                    render(animate: true)
+                } else {
+                    activeDownloadExpiry = now + 5.0
+                }
+            case .completed(let name, let path, let bytes):
+                activeDownload = DownloadIslandModel(
+                    fileName: name,
+                    filePath: path,
+                    compactStatus: "完成",
+                    detailText: "下載完成 · \(ByteRateFormatter.formatBytes(bytes))",
+                    progress: 1.0,
+                    isPaused: false,
+                    isCompleted: true
+                )
+                // 下載完成後維持收合 12 秒，點一下膠囊即可展開查看完整檔名與按鈕。
+                activeDownloadExpiry = now + 12.0
+                render(animate: true)
+            case .idle:
+                if let cur = activeDownload, !cur.isCompleted {
+                    activeDownload = nil
+                    activeDownloadExpiry = 0
+                    render(animate: true)
+                }
+            }
+        }
         if now - lastSlowSystemPoll >= 2.0 {
             lastSlowSystemPoll = now
             if settings.showWiFiAlerts, let wifi = wifiMonitor.read() {
@@ -579,43 +622,6 @@ final class Controller: NSObject, NSApplicationDelegate {
                     submit(Activity(id: "screen-rec", kind: .system, title: "正在錄製螢幕", detail: "原生螢幕錄製進行中", ttl: 3.5))
                 }
                 render(animate: true)
-            }
-            if settings.showDownloadAlerts {
-                switch downloadsMonitor.poll(now: now) {
-                case .active(let dl):
-                    let suffix = dl.activeCount > 1 ? " 等 \(dl.activeCount) 項" : ""
-                    let next = DownloadIslandModel(
-                        fileName: dl.displayName + suffix,
-                        filePath: dl.path,
-                        compactStatus: dl.formattedSpeed,
-                        detailText: "下載中 · \(dl.formattedSpeed)（已下載 \(dl.formattedSize)）",
-                        isCompleted: false
-                    )
-                    if activeDownload != next {
-                        activeDownload = next
-                        activeDownloadExpiry = now + 5.0
-                        render(animate: true)
-                    } else {
-                        activeDownloadExpiry = now + 5.0
-                    }
-                case .completed(let name, let path, let bytes):
-                    activeDownload = DownloadIslandModel(
-                        fileName: name,
-                        filePath: path,
-                        compactStatus: "完成",
-                        detailText: "下載完成 · \(ByteRateFormatter.formatBytes(bytes))",
-                        isCompleted: true
-                    )
-                    // 下載完成後維持收合 12 秒，使用者點一下膠囊即可展開查看檔名並選擇開啟或於 Finder 顯示。
-                    activeDownloadExpiry = now + 12.0
-                    render(animate: true)
-                case .idle:
-                    if let cur = activeDownload, !cur.isCompleted, now >= activeDownloadExpiry {
-                        activeDownload = nil
-                        activeDownloadExpiry = 0
-                        render(animate: true)
-                    }
-                }
             }
             if settings.showConnectivityAlerts {
                 let conn = connectivityMonitor.read()

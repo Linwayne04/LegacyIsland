@@ -191,14 +191,20 @@ final class NowPlayingMonitor {
             let album = (dict["kMRMediaRemoteNowPlayingInfoAlbum"] as? String) ?? ""
             let duration = (dict["kMRMediaRemoteNowPlayingInfoDuration"] as? NSNumber)?.doubleValue ?? 0
             let baseElapsed = (dict["kMRMediaRemoteNowPlayingInfoElapsedTime"] as? NSNumber)?.doubleValue ?? 0
-            let rate = (dict["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue ?? (self.latestPlaying ? 1 : 0)
-            let isPlaying = self.latestPlaying || rate > 0
+            let rate = (dict["kMRMediaRemoteNowPlayingInfoPlaybackRate"] as? NSNumber)?.doubleValue
+            // MediaRemote 暫停時常保留舊的 PlaybackRate = 1.0，因此以 MRMediaRemoteGetNowPlayingApplicationIsPlaying 為準。
+            let isPlaying: Bool
+            if self.getIsPlaying != nil {
+                isPlaying = self.latestPlaying && (rate.map { $0 > 0 } ?? true)
+            } else {
+                isPlaying = (rate ?? 0) > 0
+            }
 
             var elapsed = baseElapsed
             if isPlaying, let ts = dict["kMRMediaRemoteNowPlayingInfoTimestamp"] as? Date {
                 let delta = Date().timeIntervalSince(ts)
                 if delta > 0 && delta < 36000 {
-                    elapsed = min(duration > 0 ? duration : baseElapsed + delta, baseElapsed + delta * max(0.5, rate))
+                    elapsed = min(duration > 0 ? duration : baseElapsed + delta, baseElapsed + delta * max(0.5, rate ?? 1.0))
                 }
             }
 

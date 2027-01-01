@@ -4,12 +4,14 @@ import Combine
 import SwiftUI
 import IslandCore
 
-// 下載活動於靈動島的專屬顯示模型：收合態只顯示極簡圖示＋速率／完成，點一下展開才跳出完整檔名與檔案操作。
+// 下載活動於靈動島的專屬顯示模型：收合態顯示圓形進度環＋精簡百分比／速率／已暫停，點一下展開跳出完整檔名與檔案操作。
 struct DownloadIslandModel: Equatable {
     let fileName: String
     let filePath: String
-    let compactStatus: String   // 例如 "4.2 MB/s" 或 "完成"
-    let detailText: String      // 例如 "128.4 MB · 下載中" 或 "128.4 MB · 下載完成"
+    let compactStatus: String   // 例如 "42%"、"4.2 MB/s"、"已暫停" 或 "完成"
+    let detailText: String      // 例如 "4.2 MB/s · 42.3 MB / 166.3 MB" 或 "已暫停 · 42.3 MB"
+    let progress: Double?       // 0.0...1.0（Safari .download 可得精確總量；Chrome/Firefox 無總量時改以動態旋轉環）
+    let isPaused: Bool
     let isCompleted: Bool
 }
 
@@ -347,9 +349,78 @@ private struct FaceIDWidgetView: View {
     }
 }
 
+// 原生風格圓形下載進度環：
+// - 有明確進度（0...1）：精確圓弧填滿並隨下載進度平滑彈簧前進；
+// - 無總大小（Chrome .crdownload / Firefox .part）：流暢旋轉青色弧線；
+// - 已暫停：停駐橘黃色進度環並切換為暫停圖示；
+// - 已完成：滿圈綠色並切換為勾勾。
+private struct DownloadProgressRing: View {
+    let progress: Double?
+    let isPaused: Bool
+    let isCompleted: Bool
+    let size: CGFloat
+
+    @State private var spin = false
+
+    private var accent: Color {
+        if isCompleted { return .green }
+        if isPaused { return .orange }
+        return .cyan
+    }
+
+    private var lineWidth: CGFloat { size >= 28 ? 3.0 : 2.0 }
+
+    var body: some View {
+        let reduce = IslandMotion.reduceMotion
+        ZStack {
+            Circle()
+                .stroke(accent.opacity(0.24), lineWidth: lineWidth)
+
+            if isCompleted {
+                Circle()
+                    .stroke(accent, lineWidth: lineWidth)
+            } else if let p = progress {
+                Circle()
+                    .trim(from: 0, to: CGFloat(min(1.0, max(0.05, p))))
+                    .stroke(accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(IslandMotion.content, value: p)
+            } else if isPaused {
+                Circle()
+                    .trim(from: 0, to: 0.65)
+                    .stroke(accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            } else {
+                Circle()
+                    .trim(from: 0.08, to: 0.44)
+                    .stroke(accent, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                    .rotationEffect(.degrees(spin && !reduce ? 360 : 0))
+                    .animation(
+                        reduce ? nil : Animation.linear(duration: 1.0).repeatForever(autoreverses: false),
+                        value: spin
+                    )
+            }
+
+            Image(systemName: isCompleted ? "checkmark" : (isPaused ? "pause.fill" : "arrow.down"))
+                .font(.system(size: size >= 28 ? 12 : 7.5, weight: .bold))
+                .foregroundColor(accent)
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            spin = !isPaused && !isCompleted && progress == nil && !reduce
+        }
+        .onChange(of: isPaused) { paused in
+            spin = !paused && !isCompleted && progress == nil && !reduce
+        }
+        .onChange(of: isCompleted) { done in
+            spin = !isPaused && !done && progress == nil && !reduce
+        }
+    }
+}
+
 // 下載專屬靈動島視圖：
-// - 收合態：比照手機靈動島，左側下載／完成圖示，右側僅顯示速率或「完成」，保持極簡不塞長檔名；
-// - 點一下展開：彈出檔案圖示、完整下載檔名、檔案大小／速率與「在 Finder 顯示／開啟」按鈕。
+// - 收合態：左側圓形進度環（支援精確進度、旋轉弧線、暫停橘環與完成綠環），右側僅顯示百分比／速率／「已暫停」／「完成」；
+// - 點一下展開：彈出檔案圖示、完整下載檔名、進度環與狀態說明，完成後提供「在 Finder 顯示／開啟」按鈕。
 private struct DownloadCapsuleView: View {
     let download: DownloadIslandModel
     let expanded: Bool
@@ -360,7 +431,7 @@ private struct DownloadCapsuleView: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        let accent: Color = download.isCompleted ? .green : .cyan
+        let accent: Color = download.isCompleted ? .green : (download.isPaused ? .orange : .cyan)
         if expanded {
             let url = URL(fileURLWithPath: download.filePath)
             let fileIcon = NSWorkspace.shared.icon(forFile: download.filePath)
@@ -381,13 +452,16 @@ private struct DownloadCapsuleView: View {
                             .truncationMode(.middle)
                         Text(download.detailText)
                             .font(.system(size: 11))
-                            .foregroundColor(accent.opacity(0.9))
+                            .foregroundColor(accent.opacity(0.92))
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: download.isCompleted ? "checkmark.circle.fill" : "arrow.down.circle.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(accent)
+                    DownloadProgressRing(
+                        progress: download.progress,
+                        isPaused: download.isPaused,
+                        isCompleted: download.isCompleted,
+                        size: 30
+                    )
                 }
 
                 if download.isCompleted {
@@ -431,9 +505,12 @@ private struct DownloadCapsuleView: View {
             }
         } else {
             HStack(spacing: 0) {
-                Image(systemName: download.isCompleted ? "checkmark.circle.fill" : "arrow.down.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(accent)
+                DownloadProgressRing(
+                    progress: download.progress,
+                    isPaused: download.isPaused,
+                    isCompleted: download.isCompleted,
+                    size: 15
+                )
                 Spacer(minLength: 8)
                 HStack(spacing: 4) {
                     Text(download.compactStatus)

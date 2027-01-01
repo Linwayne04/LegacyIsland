@@ -274,6 +274,7 @@ final class DownloadsFolderMonitor {
     private let downloadsURL: URL
     private var tracker = DownloadTracker()
     private var lastDirMtime: Date?
+    private var lastFullScan: TimeInterval = 0
     private var hasActivePartial = false
 
     init() {
@@ -300,13 +301,14 @@ final class DownloadsFolderMonitor {
               let mtime = attrs[.modificationDate] as? Date else {
             return .idle
         }
-        // 無進行中下載且目錄未變更時直接略過，維持幾乎零磁碟 I/O。
-        if !hasActivePartial && lastDirMtime == mtime {
+        // 無進行中下載且目錄未變更時每 4 秒仍輕量巡檢一次（捕捉使用者續傳既有 .download / .crdownload），其餘直接略過。
+        if !hasActivePartial && lastDirMtime == mtime && (now - lastFullScan) < 4.0 {
             return .idle
         }
         lastDirMtime = mtime
+        lastFullScan = now
 
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey]
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey, .contentModificationDateKey]
         guard let urls = try? fm.contentsOfDirectory(
             at: downloadsURL,
             includingPropertiesForKeys: keys,
@@ -315,20 +317,37 @@ final class DownloadsFolderMonitor {
             return .idle
         }
 
+        let wallNow = Date()
         var entries: [DownloadFileEntry] = []
         entries.reserveCapacity(urls.count)
         for url in urls {
             let name = url.lastPathComponent
             let lower = name.lowercased()
             let isPartial = DownloadFileEntry.partialSuffixes.contains { lower.hasSuffix($0) }
-            // Safari 的 .download 可能是套件目錄，計算內部總位元組數以取得真實下載速率。
             var sizeBytes: Int64 = 0
+            var totalBytes: Int64? = nil
+            var newestMod: Date? = nil
+            var hasError = false
+
             if isPartial && lower.hasSuffix(".download") {
-                sizeBytes = Self.packageOrFileSize(at: url, fm: fm)
+                let meta = Self.readSafariDownloadPackage(at: url, fm: fm)
+                sizeBytes = meta.sizeBytes
+                totalBytes = meta.totalBytes
+                newestMod = meta.newestModDate
+                hasError = meta.hasError
             } else if let values = try? url.resourceValues(forKeys: Set(keys)) {
                 sizeBytes = Int64(values.fileSize ?? values.totalFileSize ?? 0)
+                newestMod = values.contentModificationDate
             }
-            entries.append(DownloadFileEntry(path: url.path, name: name, sizeBytes: sizeBytes))
+            let age = newestMod.map { max(0, wallNow.timeIntervalSince($0)) }
+            entries.append(DownloadFileEntry(
+                path: url.path,
+                name: name,
+                sizeBytes: sizeBytes,
+                totalBytes: totalBytes,
+                modifiedAgeSeconds: age,
+                hasDownloadError: hasError
+            ))
         }
 
         let event = tracker.update(entries: entries, now: now)
@@ -340,21 +359,62 @@ final class DownloadsFolderMonitor {
         return event
     }
 
-    private static func packageOrFileSize(at url: URL, fm: FileManager) -> Int64 {
+    private struct SafariDownloadMeta {
+        let sizeBytes: Int64
+        let totalBytes: Int64?
+        let newestModDate: Date?
+        let hasError: Bool
+    }
+
+    // 讀取 Safari .download 套件內的 Info.plist（取得精確已下載位元組、總大小與暫停／錯誤代碼）及實際檔案最新修改時間。
+    private static func readSafariDownloadPackage(at url: URL, fm: FileManager) -> SafariDownloadMeta {
         var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            return SafariDownloadMeta(sizeBytes: 0, totalBytes: nil, newestModDate: nil, hasError: false)
+        }
         if !isDir.boolValue {
             let attrs = try? fm.attributesOfItem(atPath: url.path)
-            return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            let sz = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            let mod = attrs?[.modificationDate] as? Date
+            return SafariDownloadMeta(sizeBytes: sz, totalBytes: nil, newestModDate: mod, hasError: false)
         }
-        var total: Int64 = 0
-        if let items = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey]) {
+
+        var newestMod = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        var diskPayloadBytes: Int64 = 0
+        if let items = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) {
             for item in items {
-                let sz = (try? item.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                total += Int64(sz)
+                let vals = try? item.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                if let m = vals?.contentModificationDate {
+                    if newestMod == nil || m > newestMod! { newestMod = m }
+                }
+                if item.lastPathComponent != "Info.plist" {
+                    diskPayloadBytes += Int64(vals?.fileSize ?? 0)
+                }
             }
         }
-        return total
+
+        let plistURL = url.appendingPathComponent("Info.plist")
+        var plistBytes: Int64 = 0
+        var totalBytes: Int64? = nil
+        var hasError = false
+        if let data = fm.contents(atPath: plistURL.path),
+           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] {
+            if let soFar = (plist["DownloadEntryProgressBytesSoFar"] as? NSNumber)?.int64Value, soFar >= 0 {
+                plistBytes = soFar
+            }
+            if let total = (plist["DownloadEntryProgressTotalToLoad"] as? NSNumber)?.int64Value, total > 0 {
+                totalBytes = total
+            }
+            if plist["DownloadEntryErrorCodeDictionaryKey"] != nil {
+                hasError = true
+            }
+        }
+        return SafariDownloadMeta(
+            sizeBytes: max(diskPayloadBytes, plistBytes),
+            totalBytes: totalBytes,
+            newestModDate: newestMod,
+            hasError: hasError
+        )
     }
 }
 

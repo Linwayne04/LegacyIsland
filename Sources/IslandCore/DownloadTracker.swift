@@ -5,14 +5,31 @@ public struct DownloadFileEntry: Equatable {
     public let path: String
     public let name: String
     public let sizeBytes: Int64
+    public let totalBytes: Int64?
+    public let modifiedAgeSeconds: TimeInterval?
+    public let hasDownloadError: Bool
     public let isPartial: Bool
 
     public static let partialSuffixes = [".crdownload", ".download", ".part", ".tmpdownload"]
 
-    public init(path: String, name: String, sizeBytes: Int64) {
+    public init(
+        path: String,
+        name: String,
+        sizeBytes: Int64,
+        totalBytes: Int64? = nil,
+        modifiedAgeSeconds: TimeInterval? = nil,
+        hasDownloadError: Bool = false
+    ) {
         self.path = path
         self.name = name
         self.sizeBytes = max(0, sizeBytes)
+        if let t = totalBytes, t > 0 {
+            self.totalBytes = t
+        } else {
+            self.totalBytes = nil
+        }
+        self.modifiedAgeSeconds = modifiedAgeSeconds
+        self.hasDownloadError = hasDownloadError
         let lower = name.lowercased()
         self.isPartial = Self.partialSuffixes.contains { lower.hasSuffix($0) }
     }
@@ -26,22 +43,58 @@ public struct DownloadFileEntry: Equatable {
         }
         return name
     }
+
+    public var progress: Double? {
+        guard let total = totalBytes, total > 0 else { return nil }
+        return min(1.0, max(0.0, Double(sizeBytes) / Double(total)))
+    }
 }
 
 public struct ActiveDownloadState: Equatable {
     public let displayName: String
     public let path: String
     public let bytesDownloaded: Int64
+    public let totalBytes: Int64?
+    public let progress: Double?
     public let bytesPerSecond: Double
+    public let isPaused: Bool
     public let activeCount: Int
 
     public var formattedSize: String {
         ByteRateFormatter.formatBytes(bytesDownloaded)
     }
 
+    public var formattedTotal: String? {
+        totalBytes.map { ByteRateFormatter.formatBytes($0) }
+    }
+
     public var formattedSpeed: String {
-        guard bytesPerSecond >= 1024 else { return formattedSize }
+        guard bytesPerSecond >= 1024 else { return "下載中" }
         return "\(ByteRateFormatter.formatBytes(Int64(bytesPerSecond)))/s"
+    }
+
+    // 收合膠囊右側顯示文字：暫停顯示「已暫停」、已知總大小顯示百分比、否則顯示速率。
+    public var compactStatus: String {
+        if isPaused { return "已暫停" }
+        if let p = progress { return "\(Int((p * 100).rounded()))%" }
+        return formattedSpeed
+    }
+
+    // 展開卡片副標題文字。
+    public var detailText: String {
+        if isPaused {
+            if let total = formattedTotal {
+                return "已暫停 · \(formattedSize) / \(total)"
+            }
+            return "已暫停 · 已下載 \(formattedSize)"
+        }
+        if let total = formattedTotal {
+            let speedPart = bytesPerSecond >= 1024 ? "\(formattedSpeed) · " : ""
+            return "\(speedPart)\(formattedSize) / \(total)"
+        }
+        return bytesPerSecond >= 1024
+            ? "下載中 · \(formattedSpeed)（\(formattedSize)）"
+            : "下載中 · \(formattedSize)"
     }
 }
 
@@ -61,16 +114,25 @@ public enum ByteRateFormatter {
     }
 }
 
-// 追蹤瀏覽器下載目錄中的進行中檔案、即時速度與完成事件。
+// 追蹤瀏覽器下載目錄中的進行中檔案、進度比例、暫停／恢復、即時速度與完成事件。
+// 自動忽略啟動前早已殘留或已取消的陳舊暫存檔，避免舊殘檔長時間卡住靈動島。
 public struct DownloadTracker {
     private struct TrackedPartial {
         let cleanedName: String
         var lastBytes: Int64
         var lastTime: TimeInterval
+        var lastGrowthTime: TimeInterval
         var smoothedSpeed: Double
+        var isPaused: Bool
     }
 
+    // 超過此秒數無任何位元組增長即判定為已暫停；暫停過久則自動淡出忽略直到再次增長。
+    public static let pauseStallThreshold: TimeInterval = 3.5
+    public static let staleInitialAgeLimit: TimeInterval = 30.0
+    public static let pausedAutoRetireLimit: TimeInterval = 90.0
+
     private var partials: [String: TrackedPartial] = [:]
+    private var ignoredStaleBytes: [String: Int64] = [:]
 
     public init() {}
 
@@ -82,42 +144,93 @@ public struct DownloadTracker {
         )
 
         var currentKeys = Set<String>()
-        var primaryState: ActiveDownloadState?
+        var activeStates: [ActiveDownloadState] = []
 
-        // 更新所有仍在進行中的下載項目與平滑傳輸速率
         for entry in partialEntries.sorted(by: { $0.sizeBytes > $1.sizeBytes }) {
             currentKeys.insert(entry.path)
-            let speed: Double
+
+            // 檢查是否為先前已忽略的陳舊殘檔；唯有位元組再次增長（使用者重新繼續下載）才重新啟用追蹤。
+            if let staleBaseline = ignoredStaleBytes[entry.path] {
+                if entry.sizeBytes > staleBaseline && !entry.hasDownloadError {
+                    ignoredStaleBytes.removeValue(forKey: entry.path)
+                } else {
+                    continue
+                }
+            }
+
             if var prev = partials[entry.path] {
                 let dt = max(0.25, now - prev.lastTime)
                 let delta = max(0, entry.sizeBytes - prev.lastBytes)
-                let instant = Double(delta) / dt
-                speed = prev.smoothedSpeed > 0 ? (prev.smoothedSpeed * 0.6 + instant * 0.4) : instant
-                prev.lastBytes = entry.sizeBytes
+                if delta > 0 {
+                    let instant = Double(delta) / dt
+                    prev.smoothedSpeed = prev.smoothedSpeed > 0
+                        ? (prev.smoothedSpeed * 0.55 + instant * 0.45)
+                        : instant
+                    prev.lastBytes = entry.sizeBytes
+                    prev.lastGrowthTime = now
+                    prev.isPaused = false
+                } else {
+                    let stalledFor = now - prev.lastGrowthTime
+                    if entry.hasDownloadError || stalledFor >= Self.pauseStallThreshold {
+                        prev.isPaused = true
+                        prev.smoothedSpeed = 0
+                    } else {
+                        // 短暫緩衝尚未達暫停門檻時平滑衰減速率。
+                        prev.smoothedSpeed *= 0.6
+                    }
+                    // 暫停超過 90 秒無動作自動退回忽略名單，避免永久常駐；恢復下載時會立刻重新顯示。
+                    if prev.isPaused && stalledFor >= Self.pausedAutoRetireLimit {
+                        partials.removeValue(forKey: entry.path)
+                        ignoredStaleBytes[entry.path] = entry.sizeBytes
+                        continue
+                    }
+                }
                 prev.lastTime = now
-                prev.smoothedSpeed = speed
                 partials[entry.path] = prev
+                activeStates.append(ActiveDownloadState(
+                    displayName: entry.cleanedName,
+                    path: entry.path,
+                    bytesDownloaded: entry.sizeBytes,
+                    totalBytes: entry.totalBytes,
+                    progress: entry.progress,
+                    bytesPerSecond: prev.isPaused ? 0 : prev.smoothedSpeed,
+                    isPaused: prev.isPaused,
+                    activeCount: 1
+                ))
             } else {
-                speed = 0
+                // 首次看到該暫存檔：若已超過 30 秒未異動或本身標記為錯誤／取消，視為歷史殘檔直接忽略。
+                let isStale = (entry.modifiedAgeSeconds.map { $0 > Self.staleInitialAgeLimit } ?? false) || entry.hasDownloadError
+                if isStale {
+                    ignoredStaleBytes[entry.path] = entry.sizeBytes
+                    continue
+                }
                 partials[entry.path] = TrackedPartial(
                     cleanedName: entry.cleanedName,
                     lastBytes: entry.sizeBytes,
                     lastTime: now,
-                    smoothedSpeed: 0
+                    lastGrowthTime: now,
+                    smoothedSpeed: 0,
+                    isPaused: false
                 )
-            }
-            if primaryState == nil {
-                primaryState = ActiveDownloadState(
+                activeStates.append(ActiveDownloadState(
                     displayName: entry.cleanedName,
                     path: entry.path,
                     bytesDownloaded: entry.sizeBytes,
-                    bytesPerSecond: speed,
-                    activeCount: partialEntries.count
-                )
+                    totalBytes: entry.totalBytes,
+                    progress: entry.progress,
+                    bytesPerSecond: 0,
+                    isPaused: false,
+                    activeCount: 1
+                ))
             }
         }
 
-        // 檢查已消失的暫存檔是否已轉為最終完成檔案
+        // 清理已不存在於目錄中的忽略紀錄
+        for key in Array(ignoredStaleBytes.keys) where !currentKeys.contains(key) {
+            ignoredStaleBytes.removeValue(forKey: key)
+        }
+
+        // 檢查已消失的追蹤暫存檔是否已轉為最終完成檔案
         var completedEvent: DownloadTrackerEvent?
         for (oldPath, tracked) in partials where !currentKeys.contains(oldPath) {
             partials.removeValue(forKey: oldPath)
@@ -133,8 +246,18 @@ public struct DownloadTracker {
         if let completed = completedEvent {
             return completed
         }
-        if let active = primaryState {
-            return .active(active)
+        // 優先顯示仍在積極下載的項目，其次才顯示暫停中的項目。
+        if let primary = activeStates.first(where: { !$0.isPaused }) ?? activeStates.first {
+            return .active(ActiveDownloadState(
+                displayName: primary.displayName,
+                path: primary.path,
+                bytesDownloaded: primary.bytesDownloaded,
+                totalBytes: primary.totalBytes,
+                progress: primary.progress,
+                bytesPerSecond: primary.bytesPerSecond,
+                isPaused: primary.isPaused,
+                activeCount: activeStates.count
+            ))
         }
         return .idle
     }
