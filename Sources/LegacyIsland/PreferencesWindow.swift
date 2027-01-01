@@ -87,6 +87,9 @@ private struct PreferencesView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("外觀與選單列避讓").font(.headline)
             Toggle("最頂居中模式（嵌於選單列內）", isOn: $settings.topMenuBarMode)
+            Toggle("展開時點擊外部自動收合", isOn: $settings.clickOutsideToCollapse)
+            Toggle("滑鼠懸停膠囊預覽展開（Hover-to-Peek）", isOn: $settings.hoverToPeek)
+            Toggle("啟用全域快捷鍵（⌃⌥I 展開、⌃⌥S 托盤、⌃⌥T 計時）", isOn: $settings.enableGlobalHotkeys)
             Toggle("右側狀態圖示展開後自動重收合", isOn: $settings.autoRecollapseRightBar)
             if settings.autoRecollapseRightBar {
                 HStack {
@@ -157,13 +160,20 @@ private struct PreferencesView: View {
     private var alertsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("macOS 原生系統提示").font(.headline)
-            Toggle("音量、靜音與藍牙音訊連線", isOn: $settings.showAudioAlerts)
-            Toggle("內建螢幕亮度調節 HUD", isOn: $settings.showBrightnessAlerts)
-            Toggle("電源插拔充電與低電量（20% / 10%）", isOn: $settings.showBatteryAlerts)
-            Toggle("Wi-Fi 網路連線與斷線切換", isOn: $settings.showWiFiAlerts)
-            Toggle("專注模式／勿擾模式切換", isOn: $settings.showFocusAlerts)
-            Toggle("螢幕解鎖確認提示", isOn: $settings.showUnlockAlerts)
-            Toggle("原生螢幕錄製進行中紅點提示", isOn: $settings.showScreenRecordingIndicator)
+            Group {
+                Toggle("音量、靜音與藍牙音訊連線（含耳機電量）", isOn: $settings.showAudioAlerts)
+                Toggle("內建螢幕亮度調節 HUD", isOn: $settings.showBrightnessAlerts)
+                Toggle("電源插拔充電與低電量（20% / 10%）", isOn: $settings.showBatteryAlerts)
+                Toggle("瀏覽器下載速率與完成提示（~/Downloads）", isOn: $settings.showDownloadAlerts)
+                Toggle("外接磁碟／DMG 掛載與退出提示", isOn: $settings.showVolumeMountAlerts)
+            }
+            Group {
+                Toggle("螢幕鏡像（AirPlay）與個人熱點提示", isOn: $settings.showConnectivityAlerts)
+                Toggle("Wi-Fi 網路連線與斷線切換", isOn: $settings.showWiFiAlerts)
+                Toggle("專注模式／勿擾模式切換", isOn: $settings.showFocusAlerts)
+                Toggle("螢幕解鎖確認提示", isOn: $settings.showUnlockAlerts)
+                Toggle("原生螢幕錄製進行中紅點提示", isOn: $settings.showScreenRecordingIndicator)
+            }
         }
     }
 

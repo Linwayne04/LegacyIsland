@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreWLAN
 import Darwin
 import Foundation
+import IOKit
 import IslandCore
 
 // 透過公開 CoreAudio 介面監測 macOS 原生音訊輸出裝置、靜音與音量變化（無需額外權限）。
@@ -263,6 +264,184 @@ final class ScreenRecordingMonitor {
                     return true
                 }
             }
+        }
+        return false
+    }
+}
+
+// 輕量監控使用者 ~/Downloads 目錄的進行中瀏覽器下載（.crdownload / .download / .part）與完成事件。
+final class DownloadsFolderMonitor {
+    private let downloadsURL: URL
+    private var tracker = DownloadTracker()
+    private var lastDirMtime: Date?
+    private var hasActivePartial = false
+
+    init() {
+        let baseHome: String
+        if geteuid() == 0, let console = Self.consoleUserHome() {
+            baseHome = console
+        } else {
+            baseHome = NSHomeDirectory()
+        }
+        downloadsURL = URL(fileURLWithPath: baseHome).appendingPathComponent("Downloads", isDirectory: true)
+    }
+
+    private static func consoleUserHome() -> String? {
+        var st = stat()
+        guard stat("/dev/console", &st) == 0,
+              let pw = getpwuid(st.st_uid),
+              let dir = pw.pointee.pw_dir else { return nil }
+        return String(cString: dir)
+    }
+
+    func poll(now: TimeInterval) -> DownloadTrackerEvent {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: downloadsURL.path),
+              let mtime = attrs[.modificationDate] as? Date else {
+            return .idle
+        }
+        // 無進行中下載且目錄未變更時直接略過，維持幾乎零磁碟 I/O。
+        if !hasActivePartial && lastDirMtime == mtime {
+            return .idle
+        }
+        lastDirMtime = mtime
+
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey]
+        guard let urls = try? fm.contentsOfDirectory(
+            at: downloadsURL,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return .idle
+        }
+
+        var entries: [DownloadFileEntry] = []
+        entries.reserveCapacity(urls.count)
+        for url in urls {
+            let name = url.lastPathComponent
+            let lower = name.lowercased()
+            let isPartial = DownloadFileEntry.partialSuffixes.contains { lower.hasSuffix($0) }
+            // Safari 的 .download 可能是套件目錄，計算內部總位元組數以取得真實下載速率。
+            var sizeBytes: Int64 = 0
+            if isPartial && lower.hasSuffix(".download") {
+                sizeBytes = Self.packageOrFileSize(at: url, fm: fm)
+            } else if let values = try? url.resourceValues(forKeys: Set(keys)) {
+                sizeBytes = Int64(values.fileSize ?? values.totalFileSize ?? 0)
+            }
+            entries.append(DownloadFileEntry(path: url.path, name: name, sizeBytes: sizeBytes))
+        }
+
+        let event = tracker.update(entries: entries, now: now)
+        if case .active = event {
+            hasActivePartial = true
+        } else {
+            hasActivePartial = false
+        }
+        return event
+    }
+
+    private static func packageOrFileSize(at url: URL, fm: FileManager) -> Int64 {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
+        if !isDir.boolValue {
+            let attrs = try? fm.attributesOfItem(atPath: url.path)
+            return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        }
+        var total: Int64 = 0
+        if let items = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.fileSizeKey]) {
+            for item in items {
+                let sz = (try? item.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                total += Int64(sz)
+            }
+        }
+        return total
+    }
+}
+
+// 透過 IORegistry 唯讀查詢藍牙耳機（AirPods 等）或藍牙週邊電量，免額外系統權限。
+enum BluetoothBatteryReader {
+    static func readBattery(matching deviceName: String) -> BluetoothBatteryInfo {
+        let normalizedTarget = deviceName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalizedTarget.isEmpty else {
+            return BluetoothBatteryInfo(deviceName: deviceName)
+        }
+
+        var iter: io_iterator_t = 0
+        let matchClasses = ["AppleDeviceManagementHIDEventService", "IOBluetoothDevice"]
+        for className in matchClasses {
+            guard let matching = IOServiceMatching(className),
+                  IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else {
+                continue
+            }
+            defer { IOObjectRelease(iter) }
+
+            var service = IOIteratorNext(iter)
+            while service != 0 {
+                defer {
+                    IOObjectRelease(service)
+                    service = IOIteratorNext(iter)
+                }
+                var propsRef: Unmanaged<CFMutableDictionary>?
+                guard IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                      let dict = propsRef?.takeRetainedValue() as? [String: Any] else {
+                    continue
+                }
+                let product = ((dict["Product"] as? String) ?? (dict["Name"] as? String) ?? "").lowercased()
+                guard !product.isEmpty,
+                      product.contains(normalizedTarget) || normalizedTarget.contains(product) else {
+                    continue
+                }
+                let single = (dict["BatteryPercent"] as? NSNumber)?.intValue
+                let left = (dict["BatteryPercentLeft"] as? NSNumber)?.intValue
+                let right = (dict["BatteryPercentRight"] as? NSNumber)?.intValue
+                let casePct = (dict["BatteryPercentCase"] as? NSNumber)?.intValue
+                if single != nil || left != nil || right != nil || casePct != nil {
+                    return BluetoothBatteryInfo(
+                        deviceName: deviceName,
+                        singlePercent: single,
+                        leftPercent: left,
+                        rightPercent: right,
+                        casePercent: casePct
+                    )
+                }
+            }
+        }
+        return BluetoothBatteryInfo(deviceName: deviceName)
+    }
+}
+
+// 輕量偵測原生螢幕鏡像（AirPlay／鏡像顯示器）與個人熱點／網路共享（bridge100）。
+struct ConnectivityState: Equatable {
+    let isScreenMirroring: Bool
+    let isHotspotSharing: Bool
+}
+
+final class ConnectivityStatusMonitor {
+    func read() -> ConnectivityState {
+        let mirroring = CGDisplayIsInMirrorSet(CGMainDisplayID()) != 0
+        let hotspot = Self.hasActiveBridge100IPv4()
+        return ConnectivityState(isScreenMirroring: mirroring, isHotspotSharing: hotspot)
+    }
+
+    private static func hasActiveBridge100IPv4() -> Bool {
+        var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddrPtr) == 0, let first = ifaddrPtr else { return false }
+        defer { freeifaddrs(ifaddrPtr) }
+
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            let iface = current.pointee
+            if let namePtr = iface.ifa_name,
+               let addrPtr = iface.ifa_addr,
+               addrPtr.pointee.sa_family == UInt8(AF_INET),
+               (Int32(iface.ifa_flags) & IFF_UP) != 0,
+               (Int32(iface.ifa_flags) & IFF_RUNNING) != 0 {
+                let name = String(cString: namePtr)
+                if name == "bridge100" {
+                    return true
+                }
+            }
+            cursor = iface.ifa_next
         }
         return false
     }

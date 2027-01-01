@@ -1,15 +1,20 @@
 #if os(macOS)
 import AppKit
 
-// 支援檔案拖放與透明區域點擊穿透的承載容器：
+// 支援檔案拖放、透明區域點擊穿透與滑鼠懸停感應的承載容器：
 // 1. 畫布大於膠囊本體（提供彈簧過衝空間，絕不裁切圓角）；
 // 2. 僅在目前膠囊作用區域（activeHitRect）攔截滑鼠事件，周圍透明區域完全穿透至下方選單列與視窗；
-// 3. 拖曳檔案經過膠囊上方（含周邊感應區）自動觸發展開並接收檔案 URL。
+// 3. 拖曳檔案經過膠囊上方（含周邊感應區）自動觸發展開並接收檔案 URL；
+// 4. 可選滑鼠懸停感應（Hover-to-Peek），僅在游標真正進入／離開膠囊範圍時回報。
 final class DropTargetContainerView: NSView {
     var activeHitRect: CGRect = .zero
     var restrictHitTesting: Bool = true
     var onDragHoverChanged: ((Bool) -> Void)?
     var onFilesDropped: (([URL]) -> Void)?
+    var onPointerHoverChanged: ((Bool) -> Void)?
+
+    private var pointerTrackingArea: NSTrackingArea?
+    private var isPointerInsidePill = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -20,6 +25,53 @@ final class DropTargetContainerView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = pointerTrackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        pointerTrackingArea = area
+    }
+
+    private func updatePointerHover(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let inside: Bool
+        if restrictHitTesting {
+            inside = !activeHitRect.isEmpty && activeHitRect.insetBy(dx: -4, dy: -4).contains(local)
+        } else {
+            inside = bounds.contains(local)
+        }
+        if inside != isPointerInsidePill {
+            isPointerInsidePill = inside
+            onPointerHoverChanged?(inside)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        updatePointerHover(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updatePointerHover(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if isPointerInsidePill {
+            isPointerInsidePill = false
+            onPointerHoverChanged?(false)
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

@@ -34,6 +34,7 @@ final class IslandViewModel: ObservableObject {
     var onTimerCancel: () -> Void = {}
     var onRemoveShelfItem: (String) -> Void = { _ in }
     var onClearShelf: () -> Void = {}
+    var onAirDropShelf: () -> Void = {}
 }
 
 // 靈動島標準液態彈簧參數（仿 iPhone Dynamic Island 展開過衝與回彈，以及 ControlCenter LiveActivity 動效）。
@@ -333,23 +334,37 @@ private struct FaceIDWidgetView: View {
     }
 }
 
-// 檔案暫存托盤展開視圖（支援拖放加入、二次拖出至其他 App、在 Finder 顯示與清除）。
+// 檔案暫存托盤展開視圖（支援拖放加入、二次拖出至其他 App、一鍵 AirDrop 分享、在 Finder 顯示與清除）。
 struct FileShelfExpandedView: View {
     let items: [ShelfItem]
     let isDragHovered: Bool
     let onRemove: (String) -> Void
     let onClear: () -> Void
+    let onAirDrop: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 6) {
                 Image(systemName: "tray.and.arrow.down.fill")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(isDragHovered ? .cyan : .white.opacity(0.85))
                 Text(isDragHovered ? "放開以加入暫存托盤" : "檔案暫存托盤（\(items.count)）")
                     .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
                 Spacer(minLength: 0)
                 if !items.isEmpty {
+                    Button(action: onAirDrop) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "paperplane.fill").font(.system(size: 9))
+                            Text("AirDrop").font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(.cyan)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.cyan.opacity(0.18))
+                        .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+
                     Button(action: onClear) {
                         Text("清除")
                             .font(.system(size: 11, weight: .medium))
@@ -424,6 +439,12 @@ private struct ShelfCardView: View {
                 NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
             }
             .contextMenu {
+                Button("透過 AirDrop 分享") {
+                    if let svc = NSSharingService(named: .sendViaAirDrop) {
+                        NSApp.activate(ignoringOtherApps: true)
+                        svc.perform(withItems: [url])
+                    }
+                }
                 Button("在 Finder 中顯示") {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
@@ -500,6 +521,12 @@ struct IslandView: View {
         case "focus": return item.title.contains("關閉") ? "moon" : "moon.fill"
         case "unlock": return "lock.open.fill"
         case "screen-rec": return "record.circle.fill"
+        case "download": return "arrow.down.circle.fill"
+        case "download-done": return "checkmark.circle.fill"
+        case "volume-mount": return "externaldrive.fill.badge.plus"
+        case "volume-unmount": return "eject.fill"
+        case "mirroring": return "airplayvideo"
+        case "hotspot": return "personalhotspot"
         case "audio-vol": return "speaker.wave.2.fill"
         case "audio-mute": return item.title.contains("已靜音") ? "speaker.slash.fill" : "speaker.wave.2.fill"
         case "bt-audio": return "headphones"
@@ -530,6 +557,12 @@ struct IslandView: View {
         case "focus": return item.title.contains("關閉") ? .white.opacity(0.75) : .purple
         case "unlock": return .green
         case "screen-rec": return .red
+        case "download": return .cyan
+        case "download-done": return .green
+        case "volume-mount": return .green
+        case "volume-unmount": return .orange
+        case "mirroring": return .blue
+        case "hotspot": return .green
         case "audio-mute": return item.title.contains("已靜音") ? .orange : .white.opacity(0.9)
         case "bt-audio": return .cyan
         case "battery", "battery-charge", "battery-low":
@@ -799,7 +832,8 @@ struct IslandView: View {
                 items: model.shelfItems,
                 isDragHovered: model.isDragHovered,
                 onRemove: model.onRemoveShelfItem,
-                onClear: model.onClearShelf
+                onClear: model.onClearShelf,
+                onAirDrop: model.onAirDropShelf
             )
             .transition(.liveActivityMorph)
         } else if let item = activity {

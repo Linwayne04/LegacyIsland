@@ -112,6 +112,12 @@ final class IslandSettings: ObservableObject {
         static let showFocusAlerts = "LegacyIsland.ShowFocusAlerts"
         static let showUnlockAlerts = "LegacyIsland.ShowUnlockAlerts"
         static let showScreenRecording = "LegacyIsland.ShowScreenRecording"
+        static let showDownloadAlerts = "LegacyIsland.ShowDownloadAlerts"
+        static let showVolumeMountAlerts = "LegacyIsland.ShowVolumeMountAlerts"
+        static let showConnectivityAlerts = "LegacyIsland.ShowConnectivityAlerts"
+        static let enableGlobalHotkeys = "LegacyIsland.EnableGlobalHotkeys"
+        static let clickOutsideToCollapse = "LegacyIsland.ClickOutsideToCollapse"
+        static let hoverToPeek = "LegacyIsland.HoverToPeek"
     }
 
     var onChange: (() -> Void)?
@@ -184,6 +190,36 @@ final class IslandSettings: ObservableObject {
     var showScreenRecordingIndicator: Bool {
         get { defaults.object(forKey: Key.showScreenRecording) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Key.showScreenRecording); notifyChanged() }
+    }
+
+    var showDownloadAlerts: Bool {
+        get { defaults.object(forKey: Key.showDownloadAlerts) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showDownloadAlerts); notifyChanged() }
+    }
+
+    var showVolumeMountAlerts: Bool {
+        get { defaults.object(forKey: Key.showVolumeMountAlerts) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showVolumeMountAlerts); notifyChanged() }
+    }
+
+    var showConnectivityAlerts: Bool {
+        get { defaults.object(forKey: Key.showConnectivityAlerts) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showConnectivityAlerts); notifyChanged() }
+    }
+
+    var enableGlobalHotkeys: Bool {
+        get { defaults.object(forKey: Key.enableGlobalHotkeys) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.enableGlobalHotkeys); notifyChanged() }
+    }
+
+    var clickOutsideToCollapse: Bool {
+        get { defaults.object(forKey: Key.clickOutsideToCollapse) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.clickOutsideToCollapse); notifyChanged() }
+    }
+
+    var hoverToPeek: Bool {
+        get { defaults.object(forKey: Key.hoverToPeek) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Key.hoverToPeek); notifyChanged() }
     }
 }
 #endif

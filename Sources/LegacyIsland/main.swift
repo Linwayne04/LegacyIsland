@@ -102,7 +102,15 @@ final class Controller: NSObject, NSApplicationDelegate {
     private let wifiMonitor = WiFiMonitor()
     private let focusMonitor = FocusMonitor()
     private let screenRecordingMonitor = ScreenRecordingMonitor()
+    private let downloadsMonitor = DownloadsFolderMonitor()
+    private let connectivityMonitor = ConnectivityStatusMonitor()
+    private var hotkeyManager: GlobalHotkeyManager?
     private var nowPlayingMonitor: NowPlayingMonitor!
+    private var lastConnectivity: ConnectivityState?
+    private var pendingRevealURL: URL?
+    private var outsideClickMonitor: Any?
+    private var hoverWorkItem: DispatchWorkItem?
+    private var expandedByHover = false
     private let fixedSpace = FixedSpace()
     private var timer: Timer?
     private var battery: BatteryState?
@@ -142,6 +150,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onTimerCancel = { [weak self] in self?.cancelTimer() }
         viewModel.onRemoveShelfItem = { [weak self] id in self?.removeShelfItem(id: id) }
         viewModel.onClearShelf = { [weak self] in self?.clearShelf() }
+        viewModel.onAirDropShelf = { [weak self] in self?.airDropShelfItems() }
 
         host = NSHostingView(rootView: IslandView(model: viewModel))
         dropContainer = DropTargetContainerView(frame: NSRect(origin: .zero, size: Self.canvasSize))
@@ -166,6 +175,9 @@ final class Controller: NSObject, NSApplicationDelegate {
                 self.render(animate: true)
             }
         }
+        dropContainer.onPointerHoverChanged = { [weak self] hovering in
+            self?.handlePointerHover(hovering)
+        }
         host.frame = dropContainer.bounds
         host.autoresizingMask = [.width, .height]
         dropContainer.addSubview(host)
@@ -181,9 +193,27 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.rightCollapser?.autoRecollapseEnabled = self.settings.autoRecollapseRightBar
             self.rightCollapser?.autoRecollapseDelay = self.settings.autoRecollapseDelay
             if !self.settings.autoRecollapseRightBar { self.rightCollapser?.cancelAutoRecollapse() }
+            self.hotkeyManager?.setEnabled(self.settings.enableGlobalHotkeys)
+            self.syncOutsideClickMonitor()
             self.syncMenuCheckmarks()
             self.render(animate: true)
         }
+        hotkeyManager = GlobalHotkeyManager { [weak self] shortcut in
+            guard let self = self, self.sessionActive else { return }
+            switch shortcut {
+            case .toggleIsland:
+                self.toggle()
+            case .toggleShelf:
+                self.toggleShelf()
+            case .toggleTimer:
+                if self.activeTimer != nil {
+                    self.toggleTimerPause()
+                } else {
+                    self.startTimer(label: "番茄鐘", minutes: 25)
+                }
+            }
+        }
+        hotkeyManager?.setEnabled(settings.enableGlobalHotkeys)
         nowPlayingMonitor = NowPlayingMonitor { [weak self] state in
             guard let self = self else { return }
             self.nowPlaying = state
@@ -194,6 +224,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         lastBrightness = brightnessMonitor.read()
         lastWiFi = wifiMonitor.read()
         lastFocus = focusMonitor.read()
+        lastConnectivity = connectivityMonitor.read()
         isScreenRecording = settings.showScreenRecordingIndicator ? screenRecordingMonitor.isRecording() : false
         lastSlowSystemPoll = now
 
@@ -212,6 +243,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         workspace.addObserver(self, selector: #selector(suspend(_:)), name: NSWorkspace.willSleepNotification, object: nil)
         workspace.addObserver(self, selector: #selector(resume(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         workspace.addObserver(self, selector: #selector(frontAppChanged(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(volumeMounted(_:)), name: NSWorkspace.didMountNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(volumeUnmounted(_:)), name: NSWorkspace.didUnmountNotification, object: nil)
         if let b = BatteryState.read() {
             battery = b
             _ = batteryTracker.update(percent: b.percent, ac: b.ac)
@@ -490,7 +523,15 @@ final class Controller: NSObject, NSApplicationDelegate {
         if settings.showAudioAlerts, let audio = audioMonitor.read() {
             if let prev = lastAudio {
                 if audio.deviceID != prev.deviceID && audio.isBluetooth {
-                    submit(Activity(id: "bt-audio", kind: .system, title: audio.deviceName, detail: "藍牙音訊已連線", ttl: 4))
+                    let btInfo = BluetoothBatteryReader.readBattery(matching: audio.deviceName)
+                    submit(Activity(
+                        id: "bt-audio",
+                        kind: .system,
+                        title: audio.deviceName,
+                        detail: btInfo.detailText,
+                        progress: btInfo.primaryProgress,
+                        ttl: 4.5
+                    ))
                 } else if audio.isMuted != prev.isMuted {
                     submit(Activity(id: "audio-mute", kind: .system, title: audio.isMuted ? "已靜音" : "取消靜音", detail: audio.deviceName, ttl: 2.5))
                 } else if let v = audio.volume, let pv = prev.volume, abs(v - pv) >= 0.02 {
@@ -537,6 +578,56 @@ final class Controller: NSObject, NSApplicationDelegate {
                     submit(Activity(id: "screen-rec", kind: .system, title: "正在錄製螢幕", detail: "原生螢幕錄製進行中", ttl: 3.5))
                 }
                 render(animate: true)
+            }
+            if settings.showDownloadAlerts {
+                switch downloadsMonitor.poll(now: now) {
+                case .active(let dl):
+                    let suffix = dl.activeCount > 1 ? " 等 \(dl.activeCount) 個檔案" : ""
+                    submit(Activity(
+                        id: "download",
+                        kind: .system,
+                        title: "\(dl.displayName)\(suffix)",
+                        detail: "下載中 · \(dl.formattedSpeed)（已下載 \(dl.formattedSize)）",
+                        ttl: 3.5
+                    ))
+                case .completed(let name, let path, let bytes):
+                    store.remove("download")
+                    pendingRevealURL = URL(fileURLWithPath: path)
+                    submit(Activity(
+                        id: "download-done",
+                        kind: .system,
+                        title: "下載完成：\(name)",
+                        detail: "\(ByteRateFormatter.formatBytes(bytes)) · 點擊於 Finder 顯示",
+                        progress: 1.0,
+                        ttl: 5.5
+                    ))
+                case .idle:
+                    break
+                }
+            }
+            if settings.showConnectivityAlerts {
+                let conn = connectivityMonitor.read()
+                if let prev = lastConnectivity, prev != conn {
+                    if conn.isScreenMirroring != prev.isScreenMirroring {
+                        submit(Activity(
+                            id: "mirroring",
+                            kind: .system,
+                            title: conn.isScreenMirroring ? "螢幕鏡像已開啟" : "螢幕鏡像已結束",
+                            detail: conn.isScreenMirroring ? "目前顯示器處於鏡像模式" : "已恢復獨立顯示",
+                            ttl: 3.5
+                        ))
+                    }
+                    if conn.isHotspotSharing != prev.isHotspotSharing {
+                        submit(Activity(
+                            id: "hotspot",
+                            kind: .system,
+                            title: conn.isHotspotSharing ? "網路共享已開啟" : "網路共享已關閉",
+                            detail: conn.isHotspotSharing ? "熱點介面（bridge100）運作中" : "已停止分享網路",
+                            ttl: 3.5
+                        ))
+                    }
+                }
+                lastConnectivity = conn
             }
         }
         if settings.topMenuBarMode, let screen = NSScreen.main {
@@ -710,6 +801,74 @@ final class Controller: NSObject, NSApplicationDelegate {
         expanded = false
         render(animate: true)
     }
+    private func airDropShelfItems() {
+        let urls = shelf.items.map { URL(fileURLWithPath: $0.path) }
+        guard !urls.isEmpty, let svc = NSSharingService(named: .sendViaAirDrop) else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        svc.perform(withItems: urls)
+    }
+    @objc private func volumeMounted(_ note: Notification) {
+        guard sessionActive, settings.showVolumeMountAlerts,
+              let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+        let name = (note.userInfo?["NSWorkspaceVolumeLocalizedNameKey"] as? String) ?? url.lastPathComponent
+        pendingRevealURL = url
+        submit(Activity(id: "volume-mount", kind: .system, title: name, detail: "外接磁碟已掛載 · 點擊開啟", ttl: 4.5))
+    }
+    @objc private func volumeUnmounted(_ note: Notification) {
+        guard sessionActive, settings.showVolumeMountAlerts else { return }
+        let name = (note.userInfo?["NSWorkspaceVolumeLocalizedNameKey"] as? String)
+            ?? (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.lastPathComponent
+            ?? "外接磁碟"
+        submit(Activity(id: "volume-unmount", kind: .system, title: name, detail: "外接磁碟已安全退出", ttl: 3.5))
+    }
+    private func handlePointerHover(_ hovering: Bool) {
+        hoverWorkItem?.cancel()
+        hoverWorkItem = nil
+        guard settings.hoverToPeek, sessionActive, !hiddenForFaceEnrollment, !isDragHovered else { return }
+        if hovering && !expanded {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.settings.hoverToPeek, !self.expanded, !self.isDragHovered else { return }
+                self.expanded = true
+                self.expandedByHover = true
+                self.render(animate: true)
+            }
+            hoverWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        } else if !hovering && expanded && expandedByHover && !showShelf {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, self.expanded, self.expandedByHover, !self.isDragHovered else { return }
+                self.expanded = false
+                self.expandedByHover = false
+                self.render(animate: true)
+            }
+            hoverWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        }
+    }
+    private func syncOutsideClickMonitor() {
+        let shouldMonitor = expanded && settings.clickOutsideToCollapse && !isDragHovered
+        if shouldMonitor && outsideClickMonitor == nil {
+            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self = self, self.expanded, !self.isDragHovered else { return }
+                    let mouse = NSEvent.mouseLocation
+                    if self.panel.isVisible && self.panel.frame.contains(mouse) {
+                        let local = NSPoint(x: mouse.x - self.panel.frame.origin.x, y: mouse.y - self.panel.frame.origin.y)
+                        if self.dropContainer.activeHitRect.insetBy(dx: -8, dy: -8).contains(local) {
+                            return
+                        }
+                    }
+                    self.showShelf = false
+                    self.expanded = false
+                    self.expandedByHover = false
+                    self.render(animate: true)
+                }
+            }
+        } else if !shouldMonitor, let monitor = outsideClickMonitor {
+            NSEvent.removeMonitor(monitor)
+            outsideClickMonitor = nil
+        }
+    }
     @objc private func clearActivities() {
         stopTimerAlarm()
         store.clear()
@@ -742,18 +901,22 @@ final class Controller: NSObject, NSApplicationDelegate {
             stopTimerAlarm()
             store.remove("timer-done")
             updateDisplay()
-        if (activeFaceEvent != nil || hiddenForFaceEnrollment) && now >= activeFaceExpiry {
-            activeFaceEvent = nil
-            activeFaceExpiry = 0
-            hiddenForFaceEnrollment = false
-            if autoExpandedForFace {
-                expanded = false
-                autoExpandedForFace = false
-            }
-            render(animate: true)
-        }
             return
         }
+        if let first = displayed.first,
+           (first.id == "download-done" || first.id == "volume-mount"),
+           let targetURL = pendingRevealURL {
+            pendingRevealURL = nil
+            store.remove(first.id)
+            updateDisplay()
+            if first.id == "download-done" {
+                NSWorkspace.shared.activateFileViewerSelecting([targetURL])
+            } else {
+                NSWorkspace.shared.open(targetURL)
+            }
+            return
+        }
+        expandedByHover = false
         if showShelf {
             showShelf = false
             expanded = false
@@ -826,7 +989,11 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private func render(animate: Bool) {
-        guard sessionActive, !hiddenByUser, !hiddenForFaceEnrollment else { panel.orderOut(nil); return }
+        guard sessionActive, !hiddenByUser, !hiddenForFaceEnrollment else {
+            panel.orderOut(nil)
+            if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
+            return
+        }
         let screens = NSScreen.screens
         let displays = screens.compactMap { screen in
             displayID(screen).map {
@@ -891,6 +1058,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 panel.orderFrontRegardless()
                 fixedSpace?.pin(panel)
             }
+            syncOutsideClickMonitor()
         } else {
             guard let frame = IslandPlacement.frame(
                 in: display,
@@ -924,6 +1092,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) {
         stopTimerAlarm()
+        hotkeyManager?.unregisterAll()
+        if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
+        hoverWorkItem?.cancel()
         rightCollapser?.cancelAutoRecollapse()
         timer?.invalidate(); DistributedNotificationCenter.default().removeObserver(self)
         NotificationCenter.default.removeObserver(self); NSWorkspace.shared.notificationCenter.removeObserver(self)
