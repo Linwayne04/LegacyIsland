@@ -122,6 +122,9 @@ final class IslandSettings: ObservableObject {
         static let enableClipboardHistory = "LegacyIsland.EnableClipboardHistory"
         static let showIdleDashboard = "LegacyIsland.ShowIdleDashboard"
         static let showCalendarAlerts = "LegacyIsland.ShowCalendarAlerts"
+        static let showInputSourceHUD = "LegacyIsland.ShowInputSourceHUD"
+        static let showCapsLockHUD = "LegacyIsland.ShowCapsLockHUD"
+        static let showLowDiskAlert = "LegacyIsland.ShowLowDiskAlert"
     }
 
     var onChange: (() -> Void)?
@@ -252,6 +255,21 @@ final class IslandSettings: ObservableObject {
         set { defaults.set(newValue, forKey: Key.showCalendarAlerts); notifyChanged() }
     }
 
+    var showInputSourceHUD: Bool {
+        get { defaults.object(forKey: Key.showInputSourceHUD) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showInputSourceHUD); notifyChanged() }
+    }
+
+    var showCapsLockHUD: Bool {
+        get { defaults.object(forKey: Key.showCapsLockHUD) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showCapsLockHUD); notifyChanged() }
+    }
+
+    var showLowDiskAlert: Bool {
+        get { defaults.object(forKey: Key.showLowDiskAlert) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showLowDiskAlert); notifyChanged() }
+    }
+
     func resetToDefaults() {
         let keys = [
             Key.topMenuBarMode, Key.autoRecollapse, Key.autoRecollapseDelay, Key.alarmTone,
@@ -259,7 +277,8 @@ final class IslandSettings: ObservableObject {
             Key.showFocusAlerts, Key.showUnlockAlerts, Key.showScreenRecording, Key.showDownloadAlerts,
             Key.showVolumeMountAlerts, Key.showConnectivityAlerts, Key.enableGlobalHotkeys,
             Key.clickOutsideToCollapse, Key.hoverToPeek, Key.idleCapsuleWidth,
-            Key.enableClipboardHistory, Key.showIdleDashboard, Key.showCalendarAlerts
+            Key.enableClipboardHistory, Key.showIdleDashboard, Key.showCalendarAlerts,
+            Key.showInputSourceHUD, Key.showCapsLockHUD, Key.showLowDiskAlert
         ]
         for k in keys { defaults.removeObject(forKey: k) }
         notifyChanged()

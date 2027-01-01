@@ -2,7 +2,7 @@
 import AppKit
 import SwiftUI
 
-// 原生 macOS 偏好設定視窗：集中調整外觀避讓、系統原生提示、人臉辨識接入、計時器試聽與登入自啟。
+// 原生 macOS 分頁式偏好設定視窗：分四個頁籤整理外觀避讓、系統提示、效率工具與實驗性整合。
 final class PreferencesWindowController: NSWindowController {
     init(
         settings: IslandSettings,
@@ -30,7 +30,7 @@ final class PreferencesWindowController: NSWindowController {
         let win = NSWindow(contentViewController: host)
         win.title = "LegacyIsland 偏好設定"
         win.styleMask = [.titled, .closable, .miniaturizable]
-        win.setContentSize(NSSize(width: 480, height: 580))
+        win.setContentSize(NSSize(width: 510, height: 470))
         win.isReleasedWhenClosed = false
         win.center()
         super.init(window: win)
@@ -65,21 +65,18 @@ private struct PreferencesView: View {
     @State private var rmRunning: Bool = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                layoutSection
-                Divider()
-                faceIDSection
-                Divider()
-                alertsSection
-                Divider()
-                timerSection
-                Divider()
-                startupSection
-            }
-            .padding(20)
+        TabView {
+            appearanceTab
+                .tabItem { Label("外觀與操作", systemImage: "macwindow") }
+            alertsTab
+                .tabItem { Label("系統提示", systemImage: "bell.badge") }
+            productivityTab
+                .tabItem { Label("效率與計時", systemImage: "timer") }
+            experimentalTab
+                .tabItem { Label("實驗整合", systemImage: "faceid") }
         }
-        .frame(width: 480, height: 580)
+        .padding(16)
+        .frame(width: 510, height: 470)
         .onAppear { refreshStatuses() }
     }
 
@@ -91,53 +88,165 @@ private struct PreferencesView: View {
         rmRunning = recognizeMe.isRunning
     }
 
-    private var layoutSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("外觀與選單列避讓").font(.headline)
-            Group {
-                Toggle("最頂居中模式（嵌於選單列內）", isOn: $settings.topMenuBarMode)
-                HStack {
-                    Text("閒置膠囊寬度：\(Int(settings.idleCapsuleWidth)) pt")
-                        .font(.subheadline)
+    private var appearanceTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("膠囊外觀與選單列避讓").font(.headline)
+                Group {
+                    Toggle("最頂居中模式（嵌於選單列內）", isOn: $settings.topMenuBarMode)
+                    HStack {
+                        Text("閒置膠囊寬度：\(Int(settings.idleCapsuleWidth)) pt")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                        Slider(value: $settings.idleCapsuleWidth, in: 84...140, step: 2)
+                    }
+                    Toggle("閒置展開顯示桌面指令中心（CPU／RAM／磁碟／網速／快捷鈕）", isOn: $settings.showIdleDashboard)
+                    Toggle("展開時點擊外部自動收合", isOn: $settings.clickOutsideToCollapse)
+                    Toggle("滑鼠懸停膠囊預覽展開（Hover-to-Peek）", isOn: $settings.hoverToPeek)
+                }
+                Divider()
+                Group {
+                    Toggle("右側狀態圖示展開後自動重收合", isOn: $settings.autoRecollapseRightBar)
+                    if settings.autoRecollapseRightBar {
+                        HStack {
+                            Text("自動重收合延遲：\(Int(settings.autoRecollapseDelay)) 秒")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                            Slider(value: $settings.autoRecollapseDelay, in: 3...15, step: 1)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(axTrusted ? Color.green : Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text(axTrusted ? "左側選單避讓：已授權輔助使用" : "左側選單避讓：尚未授權輔助使用")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button(axTrusted ? "重新檢查" : "前往授權") {
+                            if !axTrusted { onRequestAccessibility() }
+                            axTrusted = hasAccessibilityPermission()
+                        }
+                    }
+                }
+                Divider()
+                Group {
+                    Toggle("全域快捷鍵總開關", isOn: $settings.enableGlobalHotkeys)
+                    Text("⌃⌥I 展開收合 · ⌃⌥S 托盤 · ⌃⌥T 計時 · ⌃⌥C 剪貼簿 · ⌃⌥A 音訊 · ⌃⌥M 靜音麥克風 · ⌃⌥N 便條 · ⌃⌥K 防休眠")
+                        .font(.system(size: 11))
                         .foregroundColor(.secondary)
-                    Slider(value: $settings.idleCapsuleWidth, in: 84...140, step: 2)
-                }
-                Toggle("閒置展開顯示桌面微儀表板（電池／CPU／快捷鈕）", isOn: $settings.showIdleDashboard)
-                Toggle("啟用剪貼簿歷史（自動跳過密碼管理器機敏項目）", isOn: $settings.enableClipboardHistory)
-            }
-            Group {
-                Toggle("展開時點擊外部自動收合", isOn: $settings.clickOutsideToCollapse)
-                Toggle("滑鼠懸停膠囊預覽展開（Hover-to-Peek）", isOn: $settings.hoverToPeek)
-                Toggle("全域快捷鍵（⌃⌥I 展開、S 托盤、T 計時、C 剪貼、A 音訊、M 麥克風、N 便條、K 防休眠）", isOn: $settings.enableGlobalHotkeys)
-                Toggle("右側狀態圖示展開後自動重收合", isOn: $settings.autoRecollapseRightBar)
-            }
-            if settings.autoRecollapseRightBar {
-                HStack {
-                    Text("自動重收合延遲：\(Int(settings.autoRecollapseDelay)) 秒")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                    Slider(value: $settings.autoRecollapseDelay, in: 3...15, step: 1)
                 }
             }
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(axTrusted ? Color.green : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text(axTrusted ? "左側選單避讓：已授權輔助使用" : "左側選單避讓：尚未授權輔助使用")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                Spacer()
-                Button(axTrusted ? "重新檢查" : "前往授權") {
-                    if !axTrusted { onRequestAccessibility() }
-                    axTrusted = hasAccessibilityPermission()
-                }
-            }
+            .padding(8)
         }
     }
 
-    private var faceIDSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("人臉辨識接入（RecognizeMe）").font(.headline)
+    private var alertsTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 9) {
+                Text("macOS 原生系統 HUD 與監控").font(.headline)
+                Group {
+                    Toggle("音量、靜音與藍牙音訊連線（含耳機電量）", isOn: $settings.showAudioAlerts)
+                    Toggle("內建螢幕亮度調節 HUD", isOn: $settings.showBrightnessAlerts)
+                    Toggle("輸入法切換短駐提示（ABC／注音／拼音／自訂 IME）", isOn: $settings.showInputSourceHUD)
+                    Toggle("Caps Lock 大寫鎖定切換提示", isOn: $settings.showCapsLockHUD)
+                    Toggle("電源插拔充電與低電量（20% / 10%）", isOn: $settings.showBatteryAlerts)
+                    Toggle("磁碟剩餘空間嚴重不足警告（< 5 GB）", isOn: $settings.showLowDiskAlert)
+                }
+                Group {
+                    Toggle("瀏覽器下載進度環、暫停與完成提示（~/Downloads）", isOn: $settings.showDownloadAlerts)
+                    Toggle("外接磁碟／DMG 掛載與退出提示", isOn: $settings.showVolumeMountAlerts)
+                    Toggle("螢幕鏡像（AirPlay）與個人熱點提示", isOn: $settings.showConnectivityAlerts)
+                    Toggle("Wi-Fi 網路連線與斷線切換", isOn: $settings.showWiFiAlerts)
+                    Toggle("專注模式／勿擾模式切換", isOn: $settings.showFocusAlerts)
+                    Toggle("螢幕解鎖確認與原生螢幕錄製紅點提示", isOn: $settings.showUnlockAlerts)
+                    Toggle("原生螢幕錄製進行中紅點（獨立開關）", isOn: $settings.showScreenRecordingIndicator)
+                }
+                Divider()
+                Toggle("行事曆會議倒數與一鍵加入視訊會議（EventKit）", isOn: $settings.showCalendarAlerts)
+                if settings.showCalendarAlerts {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(calendarAuthorized ? Color.green : Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text(calendarAuthorized ? "行事曆權限：已授權" : "行事曆權限：尚未授權（點擊後才會請求系統授權）")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button(calendarAuthorized ? "重新檢查" : "授權行事曆") {
+                            if calendarAuthorized {
+                                calendarAuthorized = hasCalendarPermission()
+                            } else {
+                                onRequestCalendarAccess { granted in
+                                    calendarAuthorized = granted
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private var productivityTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Group {
+                    Text("效率工具").font(.headline)
+                    Toggle("啟用剪貼簿歷史（自動過濾密碼管理器機敏內容）", isOn: $settings.enableClipboardHistory)
+                    Text("快速便條（⌃⌥N）自動儲存於本機 Application Support，不會上傳雲端。")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+
+                    Divider()
+                    Text("倒數計時器與結束鈴聲").font(.headline)
+                    HStack {
+                        Picker("計時結束鈴聲", selection: $settings.alarmTone) {
+                            ForEach(AlarmTone.allCases) { tone in
+                                Text(tone.title).tag(tone)
+                            }
+                        }
+                        .labelsHidden()
+                        Button("試聽") {
+                            onPreviewAlarmTone(settings.alarmTone)
+                        }
+                        .disabled(settings.alarmTone == .silent)
+                    }
+                }
+
+                Group {
+                    Divider()
+                    Text("登入自啟與指令列工具").font(.headline)
+                    Toggle("登入 macOS 時自動啟動 LegacyIsland", isOn: Binding(
+                        get: { launchAtLogin },
+                        set: { newValue in
+                            _ = launchManager.setEnabled(newValue)
+                            launchAtLogin = launchManager.isEnabled
+                        }
+                    ))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("islandctl 常用指令：").font(.subheadline).foregroundColor(.secondary)
+                        Text("islandctl timer start 25m 番茄鐘 | islandctl audio | islandctl mic-mute | islandctl note")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    HStack {
+                        Spacer()
+                        Button("回復全部預設設定") {
+                            settings.resetToDefaults()
+                        }
+                    }
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private var experimentalTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("人臉辨識接入（RecognizeMe，選用）").font(.headline)
             HStack(spacing: 8) {
                 Circle()
                     .fill(rmRunning ? Color.green : (rmInstalled ? Color.orange : Color.red))
@@ -174,89 +283,12 @@ private struct PreferencesView: View {
                     onPreviewFaceID()
                 }
             }
+            Text("此模組完全獨立，不影響靈動島其他原生功能；未啟用時零背景資源消耗。")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
+            Spacer()
         }
-    }
-
-    private var alertsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("macOS 原生系統提示").font(.headline)
-            Group {
-                Toggle("音量、靜音與藍牙音訊連線（含耳機電量）", isOn: $settings.showAudioAlerts)
-                Toggle("內建螢幕亮度調節 HUD", isOn: $settings.showBrightnessAlerts)
-                Toggle("電源插拔充電與低電量（20% / 10%）", isOn: $settings.showBatteryAlerts)
-                Toggle("瀏覽器下載速率與完成提示（~/Downloads）", isOn: $settings.showDownloadAlerts)
-                Toggle("外接磁碟／DMG 掛載與退出提示", isOn: $settings.showVolumeMountAlerts)
-            }
-            Group {
-                Toggle("螢幕鏡像（AirPlay）與個人熱點提示", isOn: $settings.showConnectivityAlerts)
-                Toggle("Wi-Fi 網路連線與斷線切換", isOn: $settings.showWiFiAlerts)
-                Toggle("專注模式／勿擾模式切換", isOn: $settings.showFocusAlerts)
-                Toggle("螢幕解鎖確認提示", isOn: $settings.showUnlockAlerts)
-                Toggle("原生螢幕錄製進行中紅點提示", isOn: $settings.showScreenRecordingIndicator)
-                Toggle("行事曆會議倒數與一鍵加入視訊會議", isOn: $settings.showCalendarAlerts)
-            }
-            if settings.showCalendarAlerts {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(calendarAuthorized ? Color.green : Color.orange)
-                        .frame(width: 8, height: 8)
-                    Text(calendarAuthorized ? "行事曆權限：已授權" : "行事曆權限：尚未授權（點擊後才會請求系統授權）")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Button(calendarAuthorized ? "重新檢查" : "授權行事曆") {
-                        if calendarAuthorized {
-                            calendarAuthorized = hasCalendarPermission()
-                        } else {
-                            onRequestCalendarAccess { granted in
-                                calendarAuthorized = granted
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var timerSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("倒數計時器與鈴聲").font(.headline)
-            HStack {
-                Picker("計時結束鈴聲", selection: $settings.alarmTone) {
-                    ForEach(AlarmTone.allCases) { tone in
-                        Text(tone.title).tag(tone)
-                    }
-                }
-                .labelsHidden()
-                Button("試聽") {
-                    onPreviewAlarmTone(settings.alarmTone)
-                }
-                .disabled(settings.alarmTone == .silent)
-            }
-        }
-    }
-
-    private var startupSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("啟動與指令列整合").font(.headline)
-            Toggle("登入 macOS 時自動啟動 LegacyIsland", isOn: Binding(
-                get: { launchAtLogin },
-                set: { newValue in
-                    _ = launchManager.setEnabled(newValue)
-                    launchAtLogin = launchManager.isEnabled
-                }
-            ))
-            HStack {
-                Text("終端機快捷範例：islandctl timer start 25m 番茄鐘")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(.secondary)
-                    .textSelection(.enabled)
-                Spacer()
-                Button("回復預設設定") {
-                    settings.resetToDefaults()
-                }
-            }
-        }
+        .padding(8)
     }
 }
 #endif

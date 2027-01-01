@@ -118,8 +118,14 @@ final class Controller: NSObject, NSApplicationDelegate {
     private let connectivityMonitor = ConnectivityStatusMonitor()
     private let keepAwake = KeepAwakeController()
     private let perfReader = SystemPerfReader()
+    private let networkReader = NetworkThroughputReader()
+    private let inputCapsMonitor = InputSourceAndCapsMonitor()
     private let clipboardMonitor = ClipboardMonitor()
     private var latestPerf = SystemPerfSnapshot(cpuPercent: 0, memoryPercent: 0)
+    private var latestNetSpeed: NetworkSpeedSnapshot = .zero
+    private var latestDisk: DiskStorageSnapshot?
+    private var didWarnLowDisk = false
+    private var lastDiskPoll: TimeInterval = 0
     private var lastPerfPoll: TimeInterval = 0
     private var hotkeyManager: GlobalHotkeyManager?
     private var nowPlayingMonitor: NowPlayingMonitor!
@@ -177,6 +183,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onCopyClipboardEntry = { [weak self] entry in self?.copyClipboardEntry(entry) }
         viewModel.onClearClipboard = { [weak self] in self?.clearClipboardHistory() }
         viewModel.onQuickStartPomodoro = { [weak self] in self?.startTimer(label: "番茄鐘", minutes: 25) }
+        viewModel.onQuickStartTimer = { [weak self] mins in
+            let title = (mins == 25) ? "番茄鐘" : "計時器"
+            self?.startTimer(label: title, minutes: mins)
+        }
         viewModel.onQuickToggleShelf = { [weak self] in self?.toggleShelf() }
         viewModel.onQuickToggleClipboard = { [weak self] in self?.toggleClipboard() }
         viewModel.onQuickToggleKeepAwake = { [weak self] in self?.toggleKeepAwake() }
@@ -184,6 +194,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onSelectAudioOutput = { [weak self] id in self?.selectAudioOutput(id) }
         viewModel.onToggleMicMute = { [weak self] in self?.toggleMicMute() }
         viewModel.onToggleScratchpad = { [weak self] in self?.toggleScratchpad() }
+        viewModel.onOpenStorageFinder = { [weak self] in self?.openTrashOrStorage() }
         viewModel.onScratchpadChanged = { [weak self] text in self?.updateScratchpad(text) }
         viewModel.onCopyScratchpad = { [weak self] in self?.copyScratchpad() }
         viewModel.onClearScratchpad = { [weak self] in self?.clearScratchpad() }
@@ -195,6 +206,15 @@ final class Controller: NSObject, NSApplicationDelegate {
         calendarMonitor.onStoreChanged = { [weak self] in
             self?.refreshCalendar(force: true)
         }
+        inputCapsMonitor.onInputSourceChanged = { [weak self] badge in
+            guard let self = self, self.sessionActive, self.settings.showInputSourceHUD else { return }
+            self.submit(Activity(id: "input-source", kind: .system, title: badge.shortLabel, detail: "輸入法 · \(badge.fullName)", ttl: 1.5))
+        }
+        inputCapsMonitor.onCapsLockChanged = { [weak self] enabled in
+            guard let self = self, self.sessionActive, self.settings.showCapsLockHUD else { return }
+            self.submit(Activity(id: "caps-lock", kind: .system, title: enabled ? "大寫鎖定已開啟" : "大寫鎖定已關閉", detail: "Caps Lock", ttl: 1.4))
+        }
+        latestDisk = DiskSpaceReader.readRoot()
 
         host = NSHostingView(rootView: IslandView(model: viewModel))
         dropContainer = DropTargetContainerView(frame: NSRect(origin: .zero, size: Self.canvasSize))
@@ -340,6 +360,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.batteryPercent = self.battery?.percent
             self.viewModel.batteryAC = self.battery?.ac ?? false
             self.viewModel.perf = self.latestPerf
+            self.viewModel.networkSpeed = self.latestNetSpeed
+            self.viewModel.diskStorage = self.latestDisk
             self.viewModel.expanded = self.expanded
             self.viewModel.insideNotch = insideNotch
             self.viewModel.notchWidth = notchWidth
@@ -647,8 +669,24 @@ final class Controller: NSObject, NSApplicationDelegate {
         if expanded && settings.showIdleDashboard && now - lastPerfPoll >= 1.5 {
             lastPerfPoll = now
             latestPerf = perfReader.read()
+            latestNetSpeed = networkReader.read(now: now)
+            latestDisk = DiskSpaceReader.readRoot()
             viewModel.perf = latestPerf
+            viewModel.networkSpeed = latestNetSpeed
+            viewModel.diskStorage = latestDisk
             viewModel.keepAwakeRemaining = keepAwake.remainingMinutesText(now: now)
+        }
+        if now - lastDiskPoll >= 60.0 {
+            lastDiskPoll = now
+            if let disk = DiskSpaceReader.readRoot() {
+                latestDisk = disk
+                if settings.showLowDiskAlert && disk.isCriticalSpace && !didWarnLowDisk {
+                    didWarnLowDisk = true
+                    submit(Activity(id: "disk-low", kind: .system, title: "磁碟空間不足", detail: "剩餘僅 \(disk.formattedFree)，建議清理暫存檔", ttl: 6.0))
+                } else if !disk.isLowSpace {
+                    didWarnLowDisk = false
+                }
+            }
         }
         if settings.showDownloadAlerts && now - lastDownloadPoll >= 0.5 {
             lastDownloadPoll = now
@@ -1016,6 +1054,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         expanded = false
         render(animate: true)
     }
+    private func openTrashOrStorage() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/"))
+        expanded = false
+        render(animate: true)
+    }
     private func dismissUpcomingMeeting() {
         if let id = upcomingMeeting?.id {
             calendarMonitor.dismiss(eventID: id)
@@ -1261,6 +1304,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         expanded.toggle()
         if expanded && settings.showIdleDashboard {
             latestPerf = perfReader.read()
+            latestNetSpeed = networkReader.read(now: now)
+            latestDisk = DiskSpaceReader.readRoot()
+            micMuteState = audioMonitor.readInputMicMute()
             lastPerfPoll = now
         }
         render(animate: true)
