@@ -31,7 +31,7 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/LegacyIsland.app"
 ln -s /Applications "$STAGE/Applications"
-DMG="$OUT/LegacyIsland-0.8.0-alpha10-$ARCH.dmg"
+DMG="$OUT/LegacyIsland-0.9.0-$ARCH.dmg"
 # GitHub Actions macOS runner 偶發 hdiutil 資源忙碌，加入輕量重試提高 CI 穩定性。
 for attempt in 1 2 3; do
   if hdiutil create -ov -volname LegacyIsland -srcfolder "$STAGE" -format UDZO "$DMG"; then

@@ -118,3 +118,21 @@ public struct InputSourceBadge: Equatable {
         return "輸入法"
     }
 }
+
+// 格式化 IOKit 電池預估剩餘使用或充滿時間（分鐘）。
+public enum BatteryTimeFormatter {
+    public static func format(minutes: Int?, ac: Bool) -> String? {
+        guard let mins = minutes, mins > 0, mins < 24 * 60 else { return nil }
+        let h = mins / 60
+        let m = mins % 60
+        let span: String
+        if h > 0 && m > 0 {
+            span = "\(h)h\(m)m"
+        } else if h > 0 {
+            span = "\(h)h"
+        } else {
+            span = "\(m)m"
+        }
+        return ac ? "約\(span)滿" : "剩\(span)"
+    }
+}

@@ -44,10 +44,14 @@ final class FixedSpace {
     }
 }
 
-// 電池資料只從 IOKit 讀取。桌機或未驅動電池時安全返回 nil。
+// 電池資料只從 IOKit 讀取（含剩餘使用／充滿時間估算）。桌機或未驅動電池時安全返回 nil。
 struct BatteryState: Equatable {
     let percent: Int
     let ac: Bool
+    let timeMinutes: Int?
+    var formattedTime: String? {
+        BatteryTimeFormatter.format(minutes: timeMinutes, ac: ac)
+    }
     static func read() -> BatteryState? {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
@@ -55,7 +59,16 @@ struct BatteryState: Equatable {
             guard let data = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any],
                   let capacity = data[kIOPSCurrentCapacityKey] as? Int,
                   let max = data[kIOPSMaxCapacityKey] as? Int, max > 0 else { continue }
-            return BatteryState(percent: min(100, Swift.max(0, Int(Double(capacity) / Double(max) * 100))), ac: (data[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue)
+            let ac = (data[kIOPSPowerSourceStateKey] as? String) == kIOPSACPowerValue
+            let rawTime: Int? = ac
+                ? (data[kIOPSTimeToFullChargeKey] as? Int)
+                : (data[kIOPSTimeToEmptyKey] as? Int)
+            let validTime = rawTime.flatMap { ($0 > 0 && $0 < 24 * 60) ? $0 : nil }
+            return BatteryState(
+                percent: min(100, Swift.max(0, Int(Double(capacity) / Double(max) * 100))),
+                ac: ac,
+                timeMinutes: validTime
+            )
         }
         return nil
     }
@@ -184,10 +197,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onOpenDownload = { [weak self] in self?.openActiveDownload() }
         viewModel.onDismissDownload = { [weak self] in self?.dismissActiveDownload() }
         viewModel.onCopyClipboardEntry = { [weak self] entry in self?.copyClipboardEntry(entry) }
+        viewModel.onOpenClipboardURL = { [weak self] entry in self?.openClipboardURL(entry) }
         viewModel.onToggleClipboardPin = { [weak self] id in self?.toggleClipboardPin(id) }
         viewModel.onRemoveClipboardEntry = { [weak self] id in self?.removeClipboardEntry(id) }
         viewModel.onClearClipboard = { [weak self] in self?.clearClipboardHistory() }
         viewModel.onQuickStartPomodoro = { [weak self] in self?.startTimer(label: "番茄鐘", minutes: 25) }
+        viewModel.onStartPomodoroBreak = { [weak self] in self?.startPomodoroBreak() }
         viewModel.onQuickStartTimer = { [weak self] mins in
             let title = (mins == 25) ? "番茄鐘" : "計時器"
             self?.startTimer(label: title, minutes: mins)
@@ -375,6 +390,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.showIdleDashboard = self.settings.showIdleDashboard
             self.viewModel.batteryPercent = self.battery?.percent
             self.viewModel.batteryAC = self.battery?.ac ?? false
+            self.viewModel.batteryTimeText = self.battery?.formattedTime
             self.viewModel.perf = self.latestPerf
             self.viewModel.networkSpeed = self.latestNetSpeed
             self.viewModel.diskStorage = self.latestDisk
@@ -1127,6 +1143,19 @@ final class Controller: NSObject, NSApplicationDelegate {
         submit(Activity(id: "clipboard-copied", kind: .system, title: "已拷貝至剪貼簿", detail: entry.preview, ttl: 2.2))
         render(animate: true)
     }
+    private func openClipboardURL(_ entry: ClipboardEntry) {
+        guard entry.isURL, let url = URL(string: entry.text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+        showClipboard = false
+        expanded = false
+        NSWorkspace.shared.open(url)
+        render(animate: true)
+    }
+    private func startPomodoroBreak() {
+        stopTimerAlarm()
+        store.remove("timer-done")
+        updateDisplay()
+        startTimer(label: "短休", minutes: 5)
+    }
     private func toggleClipboardPin(_ id: String) {
         clipboardMonitor.togglePin(id: id)
         render(animate: false)
@@ -1520,13 +1549,18 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
 
             let topPad = max(0, display.screenFrame.maxY - layout.frame.maxY)
+            // 全螢幕 App 隱藏選單列時（visibleFrame.maxY 與 screenFrame.maxY 幾乎重合），依設定自動隱藏閒置膠囊以免遮擋影片。
+            let isFullScreenHiddenBar = abs(display.screenFrame.maxY - display.visibleFrame.maxY) < 4
+            let hiddenForFullScreen = settings.hideIdleInFullScreen && !expanded && capsuleMode == .idle && isFullScreenHiddenBar
+            let shouldShowPill = !layout.hiddenForLeftMenu && !hiddenForFullScreen
+
             // 計算膠囊在畫布內部的 AppKit 座標（原點在左下角），供點擊穿透與拖放感應使用。
             let hitX = (canvasW - layout.frame.width) / 2
             let hitY = canvasH - topPad - layout.frame.height
             dropContainer.restrictHitTesting = true
-            dropContainer.activeHitRect = layout.hiddenForLeftMenu
-                ? .zero
-                : CGRect(x: hitX, y: hitY, width: layout.frame.width, height: layout.frame.height)
+            dropContainer.activeHitRect = shouldShowPill
+                ? CGRect(x: hitX, y: hitY, width: layout.frame.width, height: layout.frame.height)
+                : .zero
 
             syncViewModel(
                 insideNotch: false,
@@ -1534,7 +1568,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 pillSize: layout.frame.size,
                 topPadding: topPad,
                 useFixedCanvas: true,
-                visible: !layout.hiddenForLeftMenu,
+                visible: shouldShowPill,
                 animate: animate && panel.isVisible
             )
             if !panel.isVisible {

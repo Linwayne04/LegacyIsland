@@ -47,6 +47,7 @@ final class IslandViewModel: ObservableObject {
     @Published var showIdleDashboard: Bool = true
     @Published var batteryPercent: Int? = nil
     @Published var batteryAC: Bool = false
+    @Published var batteryTimeText: String? = nil
     @Published var perf: SystemPerfSnapshot = SystemPerfSnapshot(cpuPercent: 0, memoryPercent: 0)
     @Published var networkSpeed: NetworkSpeedSnapshot = .zero
     @Published var diskStorage: DiskStorageSnapshot? = nil
@@ -73,10 +74,12 @@ final class IslandViewModel: ObservableObject {
     var onOpenDownload: () -> Void = {}
     var onDismissDownload: () -> Void = {}
     var onCopyClipboardEntry: (ClipboardEntry) -> Void = { _ in }
+    var onOpenClipboardURL: (ClipboardEntry) -> Void = { _ in }
     var onToggleClipboardPin: (String) -> Void = { _ in }
     var onRemoveClipboardEntry: (String) -> Void = { _ in }
     var onClearClipboard: () -> Void = {}
     var onQuickStartPomodoro: () -> Void = {}
+    var onStartPomodoroBreak: () -> Void = {}
     var onQuickStartTimer: (Int) -> Void = { _ in }
     var onQuickToggleShelf: () -> Void = {}
     var onQuickToggleClipboard: () -> Void = {}
@@ -578,6 +581,7 @@ private struct DownloadCapsuleView: View {
 private struct ClipboardHistoryView: View {
     let entries: [ClipboardEntry]
     let onCopy: (ClipboardEntry) -> Void
+    let onOpenURL: (ClipboardEntry) -> Void
     let onTogglePin: (String) -> Void
     let onRemove: (String) -> Void
     let onClear: () -> Void
@@ -634,6 +638,14 @@ private struct ClipboardHistoryView: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
+
+                                if entry.isURL {
+                                    Button(action: { onOpenURL(entry) }) {
+                                        Image(systemName: "arrow.up.right.square")
+                                            .font(.system(size: 9.5))
+                                            .foregroundColor(.cyan.opacity(0.85))
+                                    }.buttonStyle(.plain)
+                                }
 
                                 Button(action: { onTogglePin(entry.id) }) {
                                     Image(systemName: entry.isPinned ? "pin.slash" : "pin")
@@ -1086,6 +1098,7 @@ private struct AudioOutputPickerView: View {
 private struct IdleDashboardView: View {
     let batteryPercent: Int?
     let batteryAC: Bool
+    let batteryTimeText: String?
     let perf: SystemPerfSnapshot
     let netSpeed: NetworkSpeedSnapshot
     let disk: DiskStorageSnapshot?
@@ -1144,8 +1157,9 @@ private struct IdleDashboardView: View {
                         Image(systemName: batteryAC ? "bolt.fill" : "battery.75")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundColor(batteryAC ? .green : (pct <= 20 ? .orange : .white.opacity(0.85)))
-                        Text("\(pct)%")
-                            .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        Text(batteryTimeText.map { "\(pct)% \($0)" } ?? "\(pct)%")
+                            .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                            .lineLimit(1)
                     }
                 }
             }
@@ -1520,6 +1534,19 @@ struct IslandView: View {
         }
         if model.expanded {
             Text(item.detail.isEmpty ? "活動進行中" : item.detail).font(.system(size: 11)).foregroundColor(.white.opacity(0.75)).lineLimit(2)
+            if item.id == "timer-done" && item.title == "番茄鐘完成" {
+                Button(action: model.onStartPomodoroBreak) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "cup.and.saucer.fill").font(.system(size: 10))
+                        Text("開始 5 分鐘短休").font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.green.opacity(0.92))
+                    .clipShape(Capsule())
+                }.buttonStyle(.plain)
+            }
             if let p = item.progress {
                 ProgressView(value: p)
                     .progressViewStyle(LinearProgressViewStyle(tint: accent))
@@ -1703,6 +1730,7 @@ struct IslandView: View {
             IdleDashboardView(
                 batteryPercent: model.batteryPercent,
                 batteryAC: model.batteryAC,
+                batteryTimeText: model.batteryTimeText,
                 perf: model.perf,
                 netSpeed: model.networkSpeed,
                 disk: model.diskStorage,
@@ -1819,6 +1847,7 @@ struct IslandView: View {
             ClipboardHistoryView(
                 entries: model.clipboardEntries,
                 onCopy: model.onCopyClipboardEntry,
+                onOpenURL: model.onOpenClipboardURL,
                 onTogglePin: model.onToggleClipboardPin,
                 onRemove: model.onRemoveClipboardEntry,
                 onClear: model.onClearClipboard

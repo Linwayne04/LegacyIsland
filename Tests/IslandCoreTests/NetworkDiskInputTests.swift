@@ -58,4 +58,13 @@ final class NetworkDiskInputTests: XCTestCase {
             "ShiftIME"
         )
     }
+
+    func testBatteryTimeFormatter() {
+        XCTAssertEqual(BatteryTimeFormatter.format(minutes: 205, ac: false), "剩3h25m")
+        XCTAssertEqual(BatteryTimeFormatter.format(minutes: 120, ac: false), "剩2h")
+        XCTAssertEqual(BatteryTimeFormatter.format(minutes: 45, ac: true), "約45m滿")
+        XCTAssertNil(BatteryTimeFormatter.format(minutes: nil, ac: false))
+        XCTAssertNil(BatteryTimeFormatter.format(minutes: -1, ac: false))
+        XCTAssertNil(BatteryTimeFormatter.format(minutes: 0, ac: true))
+    }
 }
