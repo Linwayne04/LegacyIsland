@@ -19,9 +19,132 @@ struct AudioOutputSnapshot: Equatable {
 }
 
 final class SystemAudioMonitor {
+    private var savedMicVolumeBeforeMute: Float = 0.75
+
     func read() -> AudioOutputSnapshot? {
+        guard let deviceID = defaultDeviceID(selector: kAudioHardwarePropertyDefaultOutputDevice) else { return nil }
+        let name = readDeviceName(deviceID) ?? "音訊輸出"
+        let isBT = isBluetoothDevice(deviceID)
+        let muted = readMute(deviceID, scope: kAudioObjectPropertyScopeOutput)
+        let vol = readVolume(deviceID, scope: kAudioObjectPropertyScopeOutput)
+        return AudioOutputSnapshot(deviceID: deviceID, deviceName: name, isBluetooth: isBT, volume: vol, isMuted: muted)
+    }
+
+    // 列出所有可用的 macOS CoreAudio 音訊輸出裝置，供靈動島一鍵切換（揚聲器、AirPods、藍牙、USB、HDMI、AirPlay）。
+    func listOutputDevices() -> [AudioOutputDeviceItem] {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &dataSize) == noErr,
+              dataSize > 0 else { return [] }
+
+        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        var ids = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &dataSize, &ids) == noErr else {
+            return []
+        }
+
+        let currentDefault = defaultDeviceID(selector: kAudioHardwarePropertyDefaultOutputDevice)
+        var items: [AudioOutputDeviceItem] = []
+        for id in ids where id != 0 {
+            guard hasOutputChannels(id) else { continue }
+            let name = readDeviceName(id) ?? "音訊輸出 \(id)"
+            let transport = readTransportKind(id)
+            items.append(AudioOutputDeviceItem(
+                id: id,
+                name: name,
+                transport: transport,
+                isDefault: id == currentDefault
+            ))
+        }
+        return AudioDeviceSorter.sorted(items)
+    }
+
+    // 透過公開 CoreAudio API 切換系統預設音訊輸出裝置。
+    @discardableResult
+    func setDefaultOutputDevice(_ deviceID: AudioDeviceID) -> Bool {
+        var mutableID = deviceID
         var addr = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        return AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, size, &mutableID) == noErr
+    }
+
+    // 讀取預設輸入麥克風靜音狀態（優先查詢硬體 Mute，不支援時以輸入音量 == 0 判斷）。
+    func readInputMicMute() -> InputMicMuteState? {
+        guard let deviceID = defaultDeviceID(selector: kAudioHardwarePropertyDefaultInputDevice) else { return nil }
+        let name = readDeviceName(deviceID) ?? "內建麥克風"
+        if hasSettableProperty(deviceID, selector: kAudioDevicePropertyMute, scope: kAudioObjectPropertyScopeInput) {
+            let muted = readMute(deviceID, scope: kAudioObjectPropertyScopeInput)
+            return InputMicMuteState(deviceName: name, isMuted: muted, canMute: true)
+        }
+        if let vol = readVolume(deviceID, scope: kAudioObjectPropertyScopeInput) {
+            let canSet = hasSettableProperty(deviceID, selector: kAudioDevicePropertyVolumeScalar, scope: kAudioObjectPropertyScopeInput)
+            return InputMicMuteState(deviceName: name, isMuted: vol <= 0.001, canMute: canSet)
+        }
+        return InputMicMuteState(deviceName: name, isMuted: false, canMute: false)
+    }
+
+    // 一鍵切換預設麥克風靜音／解除靜音（優先使用硬體 Mute，不支援時自動備援調整輸入增益並記憶原音量）。
+    func toggleInputMicMute() -> InputMicMuteState? {
+        guard let deviceID = defaultDeviceID(selector: kAudioHardwarePropertyDefaultInputDevice) else { return nil }
+        let name = readDeviceName(deviceID) ?? "內建麥克風"
+
+        for element in [kAudioObjectPropertyElementMain, 1] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyMute,
+                mScope: kAudioObjectPropertyScopeInput,
+                mElement: element
+            )
+            var settable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &addr),
+               AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+               settable.boolValue {
+                let currentlyMuted = readMute(deviceID, scope: kAudioObjectPropertyScopeInput)
+                var nextVal: UInt32 = currentlyMuted ? 0 : 1
+                let size = UInt32(MemoryLayout<UInt32>.size)
+                if AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &nextVal) == noErr {
+                    return InputMicMuteState(deviceName: name, isMuted: !currentlyMuted, canMute: true)
+                }
+            }
+        }
+
+        // 備援路徑：部分內建音效卡僅開放 Input Volume Scalar，透過 0.0 與先前音量切換實現等效靜音。
+        for element in [kAudioObjectPropertyElementMain, 1] {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyVolumeScalar,
+                mScope: kAudioObjectPropertyScopeInput,
+                mElement: element
+            )
+            var settable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &addr),
+               AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+               settable.boolValue {
+                let cur = readVolume(deviceID, scope: kAudioObjectPropertyScopeInput) ?? 0.75
+                let nextMuted = cur > 0.001
+                if nextMuted {
+                    savedMicVolumeBeforeMute = max(0.25, cur)
+                }
+                var targetVol: Float32 = nextMuted ? 0.0 : savedMicVolumeBeforeMute
+                let size = UInt32(MemoryLayout<Float32>.size)
+                if AudioObjectSetPropertyData(deviceID, &addr, 0, nil, size, &targetVol) == noErr {
+                    return InputMicMuteState(deviceName: name, isMuted: nextMuted, canMute: true)
+                }
+            }
+        }
+
+        return readInputMicMute()
+    }
+
+    private func defaultDeviceID(selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: selector,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -29,12 +152,59 @@ final class SystemAudioMonitor {
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &deviceID) == noErr,
               deviceID != 0 else { return nil }
+        return deviceID
+    }
 
-        let name = readDeviceName(deviceID) ?? "音訊輸出"
-        let isBT = isBluetoothDevice(deviceID)
-        let muted = readMute(deviceID)
-        let vol = readVolume(deviceID)
-        return AudioOutputSnapshot(deviceID: deviceID, deviceName: name, isBluetooth: isBT, volume: vol, isMuted: muted)
+    private func hasOutputChannels(_ deviceID: AudioDeviceID) -> Bool {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioObjectPropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &addr, 0, nil, &dataSize) == noErr,
+              dataSize >= UInt32(MemoryLayout<AudioBufferList>.size) else { return false }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(dataSize), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &dataSize, raw) == noErr else { return false }
+        let bufferList = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        var channels: UInt32 = 0
+        for buf in bufferList {
+            channels += buf.mNumberChannels
+        }
+        return channels > 0
+    }
+
+    private func readTransportKind(_ deviceID: AudioDeviceID) -> AudioTransportKind {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &transport) == noErr else { return .other }
+        switch transport {
+        case kAudioDeviceTransportTypeBuiltIn: return .builtIn
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return .bluetooth
+        case kAudioDeviceTransportTypeUSB: return .usb
+        case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return .hdmi
+        case kAudioDeviceTransportTypeAirPlay: return .airPlay
+        default: return .other
+        }
+    }
+
+    private func hasSettableProperty(_ deviceID: AudioDeviceID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> Bool {
+        for element in [kAudioObjectPropertyElementMain, 1] {
+            var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
+            var settable: DarwinBoolean = false
+            if AudioObjectHasProperty(deviceID, &addr),
+               AudioObjectIsPropertySettable(deviceID, &addr, &settable) == noErr,
+               settable.boolValue {
+                return true
+            }
+        }
+        return false
     }
 
     private func readDeviceName(_ deviceID: AudioDeviceID) -> String? {
@@ -53,22 +223,14 @@ final class SystemAudioMonitor {
     }
 
     private func isBluetoothDevice(_ deviceID: AudioDeviceID) -> Bool {
-        var addr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyTransportType,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var transport: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        guard AudioObjectGetPropertyData(deviceID, &addr, 0, nil, &size, &transport) == noErr else { return false }
-        return transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE
+        readTransportKind(deviceID) == .bluetooth
     }
 
-    private func readMute(_ deviceID: AudioDeviceID) -> Bool {
+    private func readMute(_ deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {
         for element in [kAudioObjectPropertyElementMain, 1] {
             var addr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyMute,
-                mScope: kAudioObjectPropertyScopeOutput,
+                mScope: scope,
                 mElement: element
             )
             guard AudioObjectHasProperty(deviceID, &addr) else { continue }
@@ -81,11 +243,11 @@ final class SystemAudioMonitor {
         return false
     }
 
-    private func readVolume(_ deviceID: AudioDeviceID) -> Float? {
+    private func readVolume(_ deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Float? {
         for element in [kAudioObjectPropertyElementMain, 1] {
             var addr = AudioObjectPropertyAddress(
                 mSelector: kAudioDevicePropertyVolumeScalar,
-                mScope: kAudioObjectPropertyScopeOutput,
+                mScope: scope,
                 mElement: element
             )
             guard AudioObjectHasProperty(deviceID, &addr) else { continue }

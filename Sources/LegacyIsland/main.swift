@@ -5,9 +5,10 @@ import SwiftUI
 import IOKit.ps
 import IslandCore
 
-// 不允許面板搶走前景應用程式的鍵盤焦點。
+// 預設不搶前景應用程式鍵盤焦點；僅在展開快速便條（Scratchpad）輸入文字時允許成為 Key Window。
 final class IslandPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    var allowsKeyFocus: Bool = false
+    override var canBecomeKey: Bool { allowsKeyFocus }
     override var canBecomeMain: Bool { false }
     // 位置由 IslandPlacement 決定；不讓 AppKit 把面板推離瀏海區。
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
@@ -90,6 +91,15 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var expanded = false
     private var showShelf = false
     private var showClipboard = false
+    private var showAudioOutputs = false
+    private var showScratchpad = false
+    private var audioOutputDevices: [AudioOutputDeviceItem] = []
+    private var micMuteState: InputMicMuteState?
+    private let calendarMonitor = CalendarEventMonitor()
+    private var upcomingMeeting: UpcomingMeeting?
+    private var lastCalendarPoll: TimeInterval = 0
+    private let scratchpadPersistence = ScratchpadPersistence()
+    private var scratchpadStore = ScratchpadStore()
     private var isDragHovered = false
     private let viewModel = IslandViewModel()
     private var panel: IslandPanel!
@@ -170,6 +180,21 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onQuickToggleShelf = { [weak self] in self?.toggleShelf() }
         viewModel.onQuickToggleClipboard = { [weak self] in self?.toggleClipboard() }
         viewModel.onQuickToggleKeepAwake = { [weak self] in self?.toggleKeepAwake() }
+        viewModel.onToggleAudioOutputs = { [weak self] in self?.toggleAudioOutputs() }
+        viewModel.onSelectAudioOutput = { [weak self] id in self?.selectAudioOutput(id) }
+        viewModel.onToggleMicMute = { [weak self] in self?.toggleMicMute() }
+        viewModel.onToggleScratchpad = { [weak self] in self?.toggleScratchpad() }
+        viewModel.onScratchpadChanged = { [weak self] text in self?.updateScratchpad(text) }
+        viewModel.onCopyScratchpad = { [weak self] in self?.copyScratchpad() }
+        viewModel.onClearScratchpad = { [weak self] in self?.clearScratchpad() }
+        viewModel.onJoinMeeting = { [weak self] in self?.joinUpcomingMeeting() }
+        viewModel.onOpenCalendarApp = { [weak self] in self?.openCalendarApp() }
+        viewModel.onDismissMeeting = { [weak self] in self?.dismissUpcomingMeeting() }
+        scratchpadStore = ScratchpadStore(text: scratchpadPersistence.load())
+        viewModel.scratchpadText = scratchpadStore.text
+        calendarMonitor.onStoreChanged = { [weak self] in
+            self?.refreshCalendar(force: true)
+        }
 
         host = NSHostingView(rootView: IslandView(model: viewModel))
         dropContainer = DropTargetContainerView(frame: NSRect(origin: .zero, size: Self.canvasSize))
@@ -234,6 +259,12 @@ final class Controller: NSObject, NSApplicationDelegate {
                 self.toggleClipboard()
             case .toggleKeepAwake:
                 self.toggleKeepAwake()
+            case .toggleAudioOutputs:
+                self.toggleAudioOutputs()
+            case .toggleMicMute:
+                self.toggleMicMute()
+            case .toggleScratchpad:
+                self.toggleScratchpad()
             }
         }
         hotkeyManager?.setEnabled(settings.enableGlobalHotkeys)
@@ -294,6 +325,15 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.downloadState = self.activeDownload
             self.viewModel.clipboardEntries = self.clipboardMonitor.store.entries
             self.viewModel.showClipboard = self.showClipboard
+            self.viewModel.audioOutputs = self.audioOutputDevices
+            self.viewModel.showAudioOutputs = self.showAudioOutputs
+            self.viewModel.micMuteState = self.micMuteState
+            self.viewModel.showScratchpad = self.showScratchpad
+            self.viewModel.scratchpadText = self.scratchpadStore.text
+            self.viewModel.upcomingMeeting = self.upcomingMeeting
+            let wallNow = Date().timeIntervalSince1970
+            self.viewModel.meetingCompactStatus = self.upcomingMeeting?.compactStatus(now: wallNow) ?? ""
+            self.viewModel.meetingDetailText = self.upcomingMeeting?.detailText(now: wallNow) ?? ""
             self.viewModel.keepAwakeActive = self.keepAwake.isActive
             self.viewModel.keepAwakeRemaining = self.keepAwake.remainingMinutesText(now: self.now)
             self.viewModel.showIdleDashboard = self.settings.showIdleDashboard
@@ -331,6 +371,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         add("展開／收合", #selector(toggle))
         add("開啟／關閉檔案暫存托盤", #selector(toggleShelf))
         add("開啟／關閉剪貼簿歷史", #selector(toggleClipboard))
+        add("開啟／關閉快速便條", #selector(toggleScratchpad))
+        add("切換音訊輸出裝置", #selector(toggleAudioOutputs))
+        add("靜音／取消靜音麥克風", #selector(toggleMicMute))
         add("重新定位至主要顯示器", #selector(moveToMainDisplay))
         menu.addItem(.separator())
 
@@ -475,6 +518,12 @@ final class Controller: NSObject, NSApplicationDelegate {
             toggle()
         case .toggleShelf:
             toggleShelf()
+        case .toggleAudioOutputs:
+            toggleAudioOutputs()
+        case .toggleMicMute:
+            toggleMicMute()
+        case .toggleScratchpad:
+            toggleScratchpad()
         case .timerStart:
             if let duration = cmd.duration {
                 startTimer(label: cmd.label?.isEmpty == false ? cmd.label! : "計時器", seconds: duration)
@@ -649,6 +698,10 @@ final class Controller: NSObject, NSApplicationDelegate {
                     render(animate: true)
                 }
             }
+        }
+        if settings.showCalendarAlerts && now - lastCalendarPoll >= 15.0 {
+            lastCalendarPoll = now
+            refreshCalendar(force: false)
         }
         if now - lastSlowSystemPoll >= 2.0 {
             lastSlowSystemPoll = now
@@ -836,6 +889,13 @@ final class Controller: NSObject, NSApplicationDelegate {
                 recognizeMe: recognizeMe,
                 hasAccessibilityPermission: { [weak self] in self?.leftMenuMonitor.hasPermission ?? false },
                 onRequestAccessibility: { [weak self] in self?.requestAccessibilityPermission() },
+                hasCalendarPermission: { [weak self] in self?.calendarMonitor.isAuthorized ?? false },
+                onRequestCalendarAccess: { [weak self] done in
+                    self?.calendarMonitor.requestAccess { granted in
+                        if granted { self?.refreshCalendar(force: true) }
+                        done(granted)
+                    }
+                },
                 onPreviewAlarmTone: { [weak self] tone in self?.previewAlarmTone(tone) },
                 onPreviewFaceID: { [weak self] in self?.previewFaceID() }
             )
@@ -868,14 +928,123 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
     @objc private func toggleShelf() {
         showClipboard = false
+        showAudioOutputs = false
+        showScratchpad = false
+        panel.allowsKeyFocus = false
         showShelf.toggle()
         expanded = showShelf
         render(animate: true)
     }
     @objc private func toggleClipboard() {
         showShelf = false
+        showAudioOutputs = false
+        showScratchpad = false
+        panel.allowsKeyFocus = false
         showClipboard.toggle()
         expanded = showClipboard
+        render(animate: true)
+    }
+    @objc private func toggleAudioOutputs() {
+        showShelf = false
+        showClipboard = false
+        showScratchpad = false
+        panel.allowsKeyFocus = false
+        showAudioOutputs.toggle()
+        if showAudioOutputs {
+            audioOutputDevices = audioMonitor.listOutputDevices()
+            micMuteState = audioMonitor.readInputMicMute()
+        }
+        expanded = showAudioOutputs
+        render(animate: true)
+    }
+    @objc private func toggleScratchpad() {
+        showShelf = false
+        showClipboard = false
+        showAudioOutputs = false
+        showScratchpad.toggle()
+        expanded = showScratchpad
+        panel.allowsKeyFocus = showScratchpad
+        render(animate: true)
+        if showScratchpad {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.makeKeyAndOrderFront(nil)
+        }
+    }
+    private func updateScratchpad(_ text: String) {
+        scratchpadStore.update(text)
+        scratchpadPersistence.save(scratchpadStore.text)
+    }
+    private func copyScratchpad() {
+        guard scratchpadStore.hasContent else { return }
+        clipboardMonitor.copyBack(scratchpadStore.text)
+        showScratchpad = false
+        expanded = false
+        panel.allowsKeyFocus = false
+        submit(Activity(id: "clipboard-copied", kind: .system, title: "便條已複製", detail: "共 \(scratchpadStore.characterCount) 字", ttl: 2.2))
+        render(animate: true)
+    }
+    private func clearScratchpad() {
+        scratchpadStore.clear()
+        scratchpadPersistence.save("")
+        viewModel.scratchpadText = ""
+        render(animate: false)
+    }
+    private func refreshCalendar(force: Bool) {
+        guard settings.showCalendarAlerts else {
+            if upcomingMeeting != nil {
+                upcomingMeeting = nil
+                render(animate: true)
+            }
+            return
+        }
+        let next = calendarMonitor.nextImminentMeeting()
+        if force || next != upcomingMeeting {
+            upcomingMeeting = next
+            render(animate: true)
+        }
+    }
+    private func joinUpcomingMeeting() {
+        guard let urlStr = upcomingMeeting?.meetingURL, let url = URL(string: urlStr) else { return }
+        NSWorkspace.shared.open(url)
+        expanded = false
+        render(animate: true)
+    }
+    private func openCalendarApp() {
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        }
+        expanded = false
+        render(animate: true)
+    }
+    private func dismissUpcomingMeeting() {
+        if let id = upcomingMeeting?.id {
+            calendarMonitor.dismiss(eventID: id)
+        }
+        upcomingMeeting = nil
+        expanded = false
+        render(animate: true)
+    }
+    private func selectAudioOutput(_ deviceID: UInt32) {
+        let targetName = audioOutputDevices.first(where: { $0.id == deviceID })?.name ?? "音訊輸出"
+        if audioMonitor.setDefaultOutputDevice(deviceID) {
+            audioOutputDevices = audioMonitor.listOutputDevices()
+            lastAudio = audioMonitor.read()
+            showAudioOutputs = false
+            expanded = false
+            submit(Activity(id: "audio-output", kind: .system, title: targetName, detail: "已切換預設音訊輸出", ttl: 2.6))
+            render(animate: true)
+        }
+    }
+    @objc private func toggleMicMute() {
+        guard let next = audioMonitor.toggleInputMicMute() else { return }
+        micMuteState = next
+        submit(Activity(
+            id: "mic-mute",
+            kind: .system,
+            title: next.isMuted ? "麥克風已靜音" : "麥克風已開啟",
+            detail: next.deviceName,
+            ttl: 2.6
+        ))
         render(animate: true)
     }
     private func copyClipboardEntry(_ entry: ClipboardEntry) {
@@ -1009,6 +1178,9 @@ final class Controller: NSObject, NSApplicationDelegate {
                     }
                     self.showShelf = false
                     self.showClipboard = false
+                    self.showAudioOutputs = false
+                    self.showScratchpad = false
+                    self.panel.allowsKeyFocus = false
                     self.expanded = false
                     self.expandedByHover = false
                     self.render(animate: true)
@@ -1055,6 +1227,19 @@ final class Controller: NSObject, NSApplicationDelegate {
             return
         }
         expandedByHover = false
+        if showScratchpad {
+            showScratchpad = false
+            panel.allowsKeyFocus = false
+            expanded = false
+            render(animate: true)
+            return
+        }
+        if showAudioOutputs {
+            showAudioOutputs = false
+            expanded = false
+            render(animate: true)
+            return
+        }
         if showClipboard {
             showClipboard = false
             expanded = false
@@ -1128,12 +1313,15 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func resolveCapsuleMode() -> TopCapsuleMode {
         if activeFaceEvent != nil { return .face }
         if activeDownload != nil { return .timer } // 收合 160pt 精簡進度環膠囊，展開 316×112pt 完整顯示檔名與按鈕
+        if showScratchpad { return .scratchpad }
+        if showAudioOutputs { return .audioOutputs }
         if showClipboard { return .clipboard }
         if showShelf || isDragHovered { return .shelf }
         if !displayed.isEmpty { return .activity }
         if activeTimer != nil && nowPlaying != nil { return .splitMusicTimer }
         if activeTimer != nil { return .timer }
         if nowPlaying != nil { return .music }
+        if upcomingMeeting != nil { return .meeting }
         if !shelf.isEmpty { return .shelf }
         return .idle
     }

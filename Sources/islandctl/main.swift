@@ -11,6 +11,9 @@ private func printUsage() {
       islandctl face '<face JSON>'
       islandctl toggle
       islandctl shelf
+      islandctl audio
+      islandctl mic-mute
+      islandctl note
       islandctl timer start <duration: 90 | 5m | 25m | 1h30m> [label]
       islandctl timer pause
       islandctl timer cancel
@@ -49,6 +52,15 @@ case "toggle":
 
 case "shelf":
     postControl(IslandControlCommand(action: .toggleShelf))
+
+case "audio":
+    postControl(IslandControlCommand(action: .toggleAudioOutputs))
+
+case "mic-mute":
+    postControl(IslandControlCommand(action: .toggleMicMute))
+
+case "note":
+    postControl(IslandControlCommand(action: .toggleScratchpad))
 
 case "timer":
     guard args.count >= 3 else { printUsage(); exit(2) }

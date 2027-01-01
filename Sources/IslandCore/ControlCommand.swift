@@ -8,6 +8,9 @@ public struct IslandControlCommand: Codable, Equatable {
     public enum Action: String, Codable, Equatable {
         case toggle
         case toggleShelf
+        case toggleAudioOutputs
+        case toggleMicMute
+        case toggleScratchpad
         case timerStart
         case timerTogglePause
         case timerCancel
@@ -28,7 +31,7 @@ public struct IslandControlCommand: Codable, Equatable {
     public var isValid: Bool {
         guard version == 1 else { return false }
         switch action {
-        case .toggle, .toggleShelf, .timerTogglePause, .timerCancel:
+        case .toggle, .toggleShelf, .toggleAudioOutputs, .toggleMicMute, .toggleScratchpad, .timerTogglePause, .timerCancel:
             return true
         case .timerStart:
             guard let d = duration, d.isFinite, d >= 1, d <= 86400 else { return false }

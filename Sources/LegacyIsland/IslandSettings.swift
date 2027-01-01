@@ -121,6 +121,7 @@ final class IslandSettings: ObservableObject {
         static let idleCapsuleWidth = "LegacyIsland.IdleCapsuleWidth"
         static let enableClipboardHistory = "LegacyIsland.EnableClipboardHistory"
         static let showIdleDashboard = "LegacyIsland.ShowIdleDashboard"
+        static let showCalendarAlerts = "LegacyIsland.ShowCalendarAlerts"
     }
 
     var onChange: (() -> Void)?
@@ -246,6 +247,11 @@ final class IslandSettings: ObservableObject {
         set { defaults.set(newValue, forKey: Key.showIdleDashboard); notifyChanged() }
     }
 
+    var showCalendarAlerts: Bool {
+        get { defaults.object(forKey: Key.showCalendarAlerts) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.showCalendarAlerts); notifyChanged() }
+    }
+
     func resetToDefaults() {
         let keys = [
             Key.topMenuBarMode, Key.autoRecollapse, Key.autoRecollapseDelay, Key.alarmTone,
@@ -253,7 +259,7 @@ final class IslandSettings: ObservableObject {
             Key.showFocusAlerts, Key.showUnlockAlerts, Key.showScreenRecording, Key.showDownloadAlerts,
             Key.showVolumeMountAlerts, Key.showConnectivityAlerts, Key.enableGlobalHotkeys,
             Key.clickOutsideToCollapse, Key.hoverToPeek, Key.idleCapsuleWidth,
-            Key.enableClipboardHistory, Key.showIdleDashboard
+            Key.enableClipboardHistory, Key.showIdleDashboard, Key.showCalendarAlerts
         ]
         for k in keys { defaults.removeObject(forKey: k) }
         notifyChanged()

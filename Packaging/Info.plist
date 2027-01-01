@@ -12,4 +12,5 @@
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSCalendarsUsageDescription</key><string>LegacyIsland 僅在您主動授權後唯讀查詢即將開始的會議，於頂部靈動島顯示倒數與一鍵加入會議按鈕。</string>
 </dict></plist>

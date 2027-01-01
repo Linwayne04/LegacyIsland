@@ -10,6 +10,8 @@ final class PreferencesWindowController: NSWindowController {
         recognizeMe: RecognizeMeController,
         hasAccessibilityPermission: @escaping () -> Bool,
         onRequestAccessibility: @escaping () -> Void,
+        hasCalendarPermission: @escaping () -> Bool,
+        onRequestCalendarAccess: @escaping (@escaping (Bool) -> Void) -> Void,
         onPreviewAlarmTone: @escaping (AlarmTone) -> Void,
         onPreviewFaceID: @escaping () -> Void
     ) {
@@ -19,6 +21,8 @@ final class PreferencesWindowController: NSWindowController {
             recognizeMe: recognizeMe,
             hasAccessibilityPermission: hasAccessibilityPermission,
             onRequestAccessibility: onRequestAccessibility,
+            hasCalendarPermission: hasCalendarPermission,
+            onRequestCalendarAccess: onRequestCalendarAccess,
             onPreviewAlarmTone: onPreviewAlarmTone,
             onPreviewFaceID: onPreviewFaceID
         )
@@ -49,11 +53,14 @@ private struct PreferencesView: View {
     let recognizeMe: RecognizeMeController
     let hasAccessibilityPermission: () -> Bool
     let onRequestAccessibility: () -> Void
+    let hasCalendarPermission: () -> Bool
+    let onRequestCalendarAccess: (@escaping (Bool) -> Void) -> Void
     let onPreviewAlarmTone: (AlarmTone) -> Void
     let onPreviewFaceID: () -> Void
 
     @State private var launchAtLogin: Bool = false
     @State private var axTrusted: Bool = false
+    @State private var calendarAuthorized: Bool = false
     @State private var rmInstalled: Bool = false
     @State private var rmRunning: Bool = false
 
@@ -79,6 +86,7 @@ private struct PreferencesView: View {
     private func refreshStatuses() {
         launchAtLogin = launchManager.isEnabled
         axTrusted = hasAccessibilityPermission()
+        calendarAuthorized = hasCalendarPermission()
         rmInstalled = recognizeMe.isInstalled
         rmRunning = recognizeMe.isRunning
     }
@@ -100,7 +108,7 @@ private struct PreferencesView: View {
             Group {
                 Toggle("展開時點擊外部自動收合", isOn: $settings.clickOutsideToCollapse)
                 Toggle("滑鼠懸停膠囊預覽展開（Hover-to-Peek）", isOn: $settings.hoverToPeek)
-                Toggle("全域快捷鍵（⌃⌥I 展開、S 托盤、T 計時、C 剪貼、K 防休眠）", isOn: $settings.enableGlobalHotkeys)
+                Toggle("全域快捷鍵（⌃⌥I 展開、S 托盤、T 計時、C 剪貼、A 音訊、M 麥克風、N 便條、K 防休眠）", isOn: $settings.enableGlobalHotkeys)
                 Toggle("右側狀態圖示展開後自動重收合", isOn: $settings.autoRecollapseRightBar)
             }
             if settings.autoRecollapseRightBar {
@@ -185,6 +193,27 @@ private struct PreferencesView: View {
                 Toggle("專注模式／勿擾模式切換", isOn: $settings.showFocusAlerts)
                 Toggle("螢幕解鎖確認提示", isOn: $settings.showUnlockAlerts)
                 Toggle("原生螢幕錄製進行中紅點提示", isOn: $settings.showScreenRecordingIndicator)
+                Toggle("行事曆會議倒數與一鍵加入視訊會議", isOn: $settings.showCalendarAlerts)
+            }
+            if settings.showCalendarAlerts {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(calendarAuthorized ? Color.green : Color.orange)
+                        .frame(width: 8, height: 8)
+                    Text(calendarAuthorized ? "行事曆權限：已授權" : "行事曆權限：尚未授權（點擊後才會請求系統授權）")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Spacer()
+                    Button(calendarAuthorized ? "重新檢查" : "授權行事曆") {
+                        if calendarAuthorized {
+                            calendarAuthorized = hasCalendarPermission()
+                        } else {
+                            onRequestCalendarAccess { granted in
+                                calendarAuthorized = granted
+                            }
+                        }
+                    }
+                }
             }
         }
     }

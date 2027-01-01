@@ -31,6 +31,14 @@ final class IslandViewModel: ObservableObject {
     @Published var downloadState: DownloadIslandModel? = nil
     @Published var clipboardEntries: [ClipboardEntry] = []
     @Published var showClipboard: Bool = false
+    @Published var audioOutputs: [AudioOutputDeviceItem] = []
+    @Published var showAudioOutputs: Bool = false
+    @Published var micMuteState: InputMicMuteState? = nil
+    @Published var showScratchpad: Bool = false
+    @Published var scratchpadText: String = ""
+    @Published var upcomingMeeting: UpcomingMeeting? = nil
+    @Published var meetingCompactStatus: String = ""
+    @Published var meetingDetailText: String = ""
     @Published var keepAwakeActive: Bool = false
     @Published var keepAwakeRemaining: String? = nil
     @Published var showIdleDashboard: Bool = true
@@ -65,6 +73,16 @@ final class IslandViewModel: ObservableObject {
     var onQuickToggleShelf: () -> Void = {}
     var onQuickToggleClipboard: () -> Void = {}
     var onQuickToggleKeepAwake: () -> Void = {}
+    var onToggleAudioOutputs: () -> Void = {}
+    var onSelectAudioOutput: (UInt32) -> Void = { _ in }
+    var onToggleMicMute: () -> Void = {}
+    var onToggleScratchpad: () -> Void = {}
+    var onScratchpadChanged: (String) -> Void = { _ in }
+    var onCopyScratchpad: () -> Void = {}
+    var onClearScratchpad: () -> Void = {}
+    var onJoinMeeting: () -> Void = {}
+    var onOpenCalendarApp: () -> Void = {}
+    var onDismissMeeting: () -> Void = {}
 }
 
 // 靈動島標準液態彈簧參數（仿 iPhone Dynamic Island 展開過衝與回彈，以及 ControlCenter LiveActivity 動效）。
@@ -611,18 +629,291 @@ private struct ClipboardHistoryView: View {
     }
 }
 
-// 閒置展開時的桌面微儀表板（顯示電池／CPU／記憶體與四顆原生快捷操作鈕）。
+// macOS 12 Monterey 專屬透明深色 NSTextView 包裝，支援流暢中文輸入法與深色玻璃質感。
+private struct DarkScratchpadEditor: NSViewRepresentable {
+    @Binding var text: String
+    let onTextChange: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+
+        let tv = NSTextView()
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.isRichText = false
+        tv.allowsUndo = true
+        tv.drawsBackground = false
+        tv.font = NSFont.systemFont(ofSize: 12)
+        tv.textColor = NSColor.white.withAlphaComponent(0.95)
+        tv.insertionPointColor = NSColor.systemYellow
+        tv.textContainerInset = NSSize(width: 4, height: 6)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.string = text
+        tv.delegate = context.coordinator
+        scroll.documentView = tv
+        return scroll
+    }
+
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
+        guard let tv = nsView.documentView as? NSTextView else { return }
+        if tv.string != text {
+            tv.string = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        let parent: DarkScratchpadEditor
+        init(_ parent: DarkScratchpadEditor) { self.parent = parent }
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            let val = String(tv.string.prefix(ScratchpadStore.maxLength))
+            if tv.string != val { tv.string = val }
+            parent.text = val
+            parent.onTextChange(val)
+        }
+    }
+}
+
+// 靈動島快速便條展開面板（⌃⌥N 隨時記下待辦或臨時文字，自動持久化本機，支援一鍵複製與清空）。
+private struct ScratchpadPanelView: View {
+    @Binding var text: String
+    let onChange: (String) -> Void
+    let onCopyAll: () -> Void
+    let onClear: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "note.text")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.yellow)
+                Text("快速便條")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(text.count) 字")
+                    .font(.system(size: 10, design: .rounded).monospacedDigit())
+                    .foregroundColor(.white.opacity(0.5))
+                Spacer(minLength: 0)
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button(action: onCopyAll) {
+                        Text("複製")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.yellow)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.yellow.opacity(0.18))
+                            .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+
+                    Button(action: onClear) {
+                        Text("清空")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.white.opacity(0.75))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.14))
+                            .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+                }
+            }
+
+            DarkScratchpadEditor(text: $text, onTextChange: onChange)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.white.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+}
+
+// 行事曆會議倒數與一鍵加入視圖（收合顯示精簡倒數，點一下展開顯示完整會議標題與加入／開啟按鈕）。
+private struct MeetingCapsuleView: View {
+    let meeting: UpcomingMeeting
+    let compactStatus: String
+    let detailText: String
+    let expanded: Bool
+    let privacy: PrivacyState
+    let isScreenRecording: Bool
+    let onJoin: () -> Void
+    let onOpenCalendar: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let isOngoing = compactStatus == "進行中"
+        let accent: Color = isOngoing ? .green : .purple
+        if expanded {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(accent.opacity(0.22))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: meeting.meetingURL != nil ? "video.fill" : "calendar")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(accent)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(meeting.title)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        Text(detailText)
+                            .font(.system(size: 11))
+                            .foregroundColor(accent.opacity(0.92))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    if meeting.meetingURL != nil {
+                        Button(action: onJoin) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "video.fill").font(.system(size: 10))
+                                Text("加入會議").font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 4)
+                            .background(Color.green.opacity(0.92))
+                            .clipShape(Capsule())
+                        }.buttonStyle(.plain)
+                    }
+                    Button(action: onOpenCalendar) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "calendar").font(.system(size: 10))
+                            Text("開啟行事曆").font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.16))
+                        .clipShape(Capsule())
+                    }.buttonStyle(.plain)
+                    Spacer(minLength: 0)
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.65))
+                            .padding(6)
+                            .background(Color.white.opacity(0.12))
+                            .clipShape(Circle())
+                    }.buttonStyle(.plain)
+                }
+            }
+        } else {
+            HStack(spacing: 0) {
+                Image(systemName: meeting.meetingURL != nil ? "video.fill" : "calendar")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(accent)
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    Text(compactStatus)
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundColor(accent)
+                        .lineLimit(1)
+                    PrivacyDotsView(privacy: privacy, isScreenRecording: isScreenRecording)
+                }
+            }
+        }
+    }
+}
+
+// CoreAudio 音訊輸出裝置切換與一鍵麥克風靜音展開面板。
+private struct AudioOutputPickerView: View {
+    let devices: [AudioOutputDeviceItem]
+    let micState: InputMicMuteState?
+    let onSelect: (UInt32) -> Void
+    let onToggleMicMute: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "airplayaudio")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.cyan)
+                Text("音訊輸出")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 0)
+                if let mic = micState, mic.canMute {
+                    Button(action: onToggleMicMute) {
+                        HStack(spacing: 4) {
+                            Image(systemName: mic.isMuted ? "mic.slash.fill" : "mic.fill")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(mic.isMuted ? "麥克風已靜音" : "靜音麥克風")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(mic.isMuted ? .white : .orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(mic.isMuted ? Color.red.opacity(0.82) : Color.orange.opacity(0.18))
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if devices.isEmpty {
+                Text("目前找不到可用音訊輸出裝置")
+                    .font(.system(size: 11))
+                    .foregroundColor(.white.opacity(0.65))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(spacing: 5) {
+                        ForEach(devices.prefix(5)) { dev in
+                            Button(action: { onSelect(dev.id) }) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: dev.transport.symbolName)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(dev.isDefault ? .green : .white.opacity(0.75))
+                                        .frame(width: 16)
+                                    Text(dev.name)
+                                        .font(.system(size: 11.5, weight: dev.isDefault ? .semibold : .regular))
+                                        .foregroundColor(.white.opacity(dev.isDefault ? 0.98 : 0.85))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Spacer(minLength: 0)
+                                    if dev.isDefault {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(.green)
+                                    }
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(dev.isDefault ? Color.green.opacity(0.16) : Color.white.opacity(0.08))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 閒置展開時的桌面微儀表板（顯示電池／CPU／記憶體與快捷操作鈕）。
 private struct IdleDashboardView: View {
     let batteryPercent: Int?
     let batteryAC: Bool
     let perf: SystemPerfSnapshot
     let keepAwakeActive: Bool
     let keepAwakeRemaining: String?
+    let micMuted: Bool
     let shelfCount: Int
     let clipboardCount: Int
     let onPomodoro: () -> Void
     let onShelf: () -> Void
     let onClipboard: () -> Void
+    let onAudio: () -> Void
     let onKeepAwake: () -> Void
 
     var body: some View {
@@ -643,6 +934,11 @@ private struct IdleDashboardView: View {
                         .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit())
                 }
                 Spacer(minLength: 0)
+                if micMuted {
+                    Image(systemName: "mic.slash.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.red)
+                }
                 if let pct = batteryPercent {
                     HStack(spacing: 4) {
                         Image(systemName: batteryAC ? "bolt.fill" : "battery.75")
@@ -655,10 +951,11 @@ private struct IdleDashboardView: View {
             }
             .foregroundColor(.white.opacity(0.88))
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 quickPill(icon: "timer", title: "番茄鐘", active: false, tint: .orange, action: onPomodoro)
                 quickPill(icon: "tray.full.fill", title: shelfCount > 0 ? "托盤 \(shelfCount)" : "托盤", active: shelfCount > 0, tint: .cyan, action: onShelf)
                 quickPill(icon: "doc.on.clipboard", title: clipboardCount > 0 ? "剪貼 \(clipboardCount)" : "剪貼簿", active: false, tint: .indigo, action: onClipboard)
+                quickPill(icon: "airplayaudio", title: "音訊", active: false, tint: .green, action: onAudio)
                 quickPill(
                     icon: "cup.and.saucer.fill",
                     title: keepAwakeActive ? (keepAwakeRemaining ?? "防休眠") : "防休眠",
@@ -833,7 +1130,7 @@ struct IslandView: View {
     private var attached: Bool { model.notchWidth != nil && !model.insideNotch }
 
     private var isSplitMusicTimer: Bool {
-        model.faceEvent == nil && model.downloadState == nil && !model.showClipboard && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
+        model.faceEvent == nil && model.downloadState == nil && !model.showClipboard && !model.showAudioOutputs && !model.showScratchpad && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
     }
 
     private var spokenDetail: String {
@@ -885,6 +1182,8 @@ struct IslandView: View {
         case "hotspot": return "personalhotspot"
         case "keep-awake": return "cup.and.saucer.fill"
         case "clipboard-copied": return "doc.on.clipboard.fill"
+        case "audio-output": return "airplayaudio"
+        case "mic-mute": return item.title.contains("已靜音") ? "mic.slash.fill" : "mic.fill"
         case "audio-vol": return "speaker.wave.2.fill"
         case "audio-mute": return item.title.contains("已靜音") ? "speaker.slash.fill" : "speaker.wave.2.fill"
         case "bt-audio": return "headphones"
@@ -923,6 +1222,8 @@ struct IslandView: View {
         case "hotspot": return .green
         case "keep-awake": return .yellow
         case "clipboard-copied": return .green
+        case "audio-output": return .cyan
+        case "mic-mute": return item.title.contains("已靜音") ? .red : .green
         case "audio-mute": return item.title.contains("已靜音") ? .orange : .white.opacity(0.9)
         case "bt-audio": return .cyan
         case "battery", "battery-charge", "battery-low":
@@ -1024,7 +1325,12 @@ struct IslandView: View {
                     onSeek: model.onSeek
                 )
             }
-            HStack(spacing: 30) {
+            HStack(spacing: 28) {
+                Button(action: model.onToggleAudioOutputs) {
+                    Image(systemName: "airplayaudio")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.75))
+                }.buttonStyle(.plain)
                 Spacer(minLength: 0)
                 Button(action: model.onPrevious) {
                     Image(systemName: "backward.fill").font(.system(size: 14))
@@ -1036,6 +1342,7 @@ struct IslandView: View {
                     Image(systemName: "forward.fill").font(.system(size: 14))
                 }.buttonStyle(.plain)
                 Spacer(minLength: 0)
+                Color.clear.frame(width: 14, height: 14)
             }
             .foregroundColor(.white)
         }
@@ -1164,11 +1471,13 @@ struct IslandView: View {
                 perf: model.perf,
                 keepAwakeActive: model.keepAwakeActive,
                 keepAwakeRemaining: model.keepAwakeRemaining,
+                micMuted: model.micMuteState?.isMuted ?? false,
                 shelfCount: model.shelfItems.count,
                 clipboardCount: model.clipboardEntries.count,
                 onPomodoro: model.onQuickStartPomodoro,
                 onShelf: model.onQuickToggleShelf,
                 onClipboard: model.onQuickToggleClipboard,
+                onAudio: model.onToggleAudioOutputs,
                 onKeepAwake: model.onQuickToggleKeepAwake
             )
         } else if !model.expanded && !model.shelfItems.isEmpty {
@@ -1228,6 +1537,25 @@ struct IslandView: View {
             )
             .id("dl-\(model.expanded)")
             .transition(.liveActivityMorph)
+        } else if model.showScratchpad {
+            ScratchpadPanelView(
+                text: Binding(
+                    get: { model.scratchpadText },
+                    set: { model.scratchpadText = $0 }
+                ),
+                onChange: model.onScratchpadChanged,
+                onCopyAll: model.onCopyScratchpad,
+                onClear: model.onClearScratchpad
+            )
+            .transition(.liveActivityMorph)
+        } else if model.showAudioOutputs {
+            AudioOutputPickerView(
+                devices: model.audioOutputs,
+                micState: model.micMuteState,
+                onSelect: model.onSelectAudioOutput,
+                onToggleMicMute: model.onToggleMicMute
+            )
+            .transition(.liveActivityMorph)
         } else if model.showClipboard {
             ClipboardHistoryView(
                 entries: model.clipboardEntries,
@@ -1263,6 +1591,20 @@ struct IslandView: View {
             nowPlayingContent(np)
                 .id("np-\(model.expanded)")
                 .transition(.liveActivityMorph)
+        } else if let meeting = model.upcomingMeeting {
+            MeetingCapsuleView(
+                meeting: meeting,
+                compactStatus: model.meetingCompactStatus,
+                detailText: model.meetingDetailText,
+                expanded: model.expanded,
+                privacy: model.privacy,
+                isScreenRecording: model.isScreenRecording,
+                onJoin: model.onJoinMeeting,
+                onOpenCalendar: model.onOpenCalendarApp,
+                onDismiss: model.onDismissMeeting
+            )
+            .id("meet-\(model.expanded)")
+            .transition(.liveActivityMorph)
         } else {
             idleContent
                 .id("idle-\(model.expanded)")
@@ -1272,7 +1614,7 @@ struct IslandView: View {
 
     @ViewBuilder
     private func cardView(shape: IslandShape, fillColor: Color) -> some View {
-        let isCompactPill = !model.expanded && model.faceEvent == nil && activity == nil && (model.downloadState != nil || model.nowPlaying != nil || model.timerState != nil || !model.shelfItems.isEmpty)
+        let isCompactPill = !model.expanded && model.faceEvent == nil && activity == nil && (model.downloadState != nil || model.nowPlaying != nil || model.timerState != nil || model.upcomingMeeting != nil || !model.shelfItems.isEmpty)
         let baseHPad: CGFloat = model.expanded ? 18 : (isCompactPill ? 8 : 12)
         let hPad: CGFloat = baseHPad + (attached && model.expanded ? IslandPlacement.flareWidth : 0)
         ZStack {
