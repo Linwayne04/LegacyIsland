@@ -107,6 +107,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var hotkeyManager: GlobalHotkeyManager?
     private var nowPlayingMonitor: NowPlayingMonitor!
     private var lastConnectivity: ConnectivityState?
+    private var activeDownload: DownloadIslandModel?
+    private var activeDownloadExpiry: TimeInterval = 0
     private var pendingRevealURL: URL?
     private var outsideClickMonitor: Any?
     private var hoverWorkItem: DispatchWorkItem?
@@ -151,6 +153,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         viewModel.onRemoveShelfItem = { [weak self] id in self?.removeShelfItem(id: id) }
         viewModel.onClearShelf = { [weak self] in self?.clearShelf() }
         viewModel.onAirDropShelf = { [weak self] in self?.airDropShelfItems() }
+        viewModel.onRevealDownload = { [weak self] in self?.revealActiveDownload() }
+        viewModel.onOpenDownload = { [weak self] in self?.openActiveDownload() }
+        viewModel.onDismissDownload = { [weak self] in self?.dismissActiveDownload() }
 
         host = NSHostingView(rootView: IslandView(model: viewModel))
         dropContainer = DropTargetContainerView(frame: NSRect(origin: .zero, size: Self.canvasSize))
@@ -268,6 +273,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.privacy = self.privacy
             self.viewModel.isScreenRecording = self.isScreenRecording
             self.viewModel.faceEvent = self.activeFaceEvent
+            self.viewModel.downloadState = self.activeDownload
             self.viewModel.expanded = self.expanded
             self.viewModel.insideNotch = insideNotch
             self.viewModel.notchWidth = notchWidth
@@ -371,16 +377,6 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func submit(_ a: Activity) {
         guard sessionActive, store.submit(a, now: now) else { return }
         updateDisplay()
-        if (activeFaceEvent != nil || hiddenForFaceEnrollment) && now >= activeFaceExpiry {
-            activeFaceEvent = nil
-            activeFaceExpiry = 0
-            hiddenForFaceEnrollment = false
-            if autoExpandedForFace {
-                expanded = false
-                autoExpandedForFace = false
-            }
-            render(animate: true)
-        }
     }
     @objc private func receive(_ note: Notification) {
         guard let payload = note.userInfo?["json"] as? String, payload.utf8.count <= 4096,
@@ -493,6 +489,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
             render(animate: true)
         }
+        if activeDownload != nil && activeDownloadExpiry > 0 && now >= activeDownloadExpiry && !expanded {
+            activeDownload = nil
+            activeDownloadExpiry = 0
+            render(animate: true)
+        }
         if now - lastMediaPoll >= 2 {
             lastMediaPoll = now
             if let np = nowPlaying, np.isPlaying || np.artworkData == nil {
@@ -582,27 +583,38 @@ final class Controller: NSObject, NSApplicationDelegate {
             if settings.showDownloadAlerts {
                 switch downloadsMonitor.poll(now: now) {
                 case .active(let dl):
-                    let suffix = dl.activeCount > 1 ? " 等 \(dl.activeCount) 個檔案" : ""
-                    submit(Activity(
-                        id: "download",
-                        kind: .system,
-                        title: "\(dl.displayName)\(suffix)",
-                        detail: "下載中 · \(dl.formattedSpeed)（已下載 \(dl.formattedSize)）",
-                        ttl: 3.5
-                    ))
+                    let suffix = dl.activeCount > 1 ? " 等 \(dl.activeCount) 項" : ""
+                    let next = DownloadIslandModel(
+                        fileName: dl.displayName + suffix,
+                        filePath: dl.path,
+                        compactStatus: dl.formattedSpeed,
+                        detailText: "下載中 · \(dl.formattedSpeed)（已下載 \(dl.formattedSize)）",
+                        isCompleted: false
+                    )
+                    if activeDownload != next {
+                        activeDownload = next
+                        activeDownloadExpiry = now + 5.0
+                        render(animate: true)
+                    } else {
+                        activeDownloadExpiry = now + 5.0
+                    }
                 case .completed(let name, let path, let bytes):
-                    store.remove("download")
-                    pendingRevealURL = URL(fileURLWithPath: path)
-                    submit(Activity(
-                        id: "download-done",
-                        kind: .system,
-                        title: "下載完成：\(name)",
-                        detail: "\(ByteRateFormatter.formatBytes(bytes)) · 點擊於 Finder 顯示",
-                        progress: 1.0,
-                        ttl: 5.5
-                    ))
+                    activeDownload = DownloadIslandModel(
+                        fileName: name,
+                        filePath: path,
+                        compactStatus: "完成",
+                        detailText: "下載完成 · \(ByteRateFormatter.formatBytes(bytes))",
+                        isCompleted: true
+                    )
+                    // 下載完成後維持收合 12 秒，使用者點一下膠囊即可展開查看檔名並選擇開啟或於 Finder 顯示。
+                    activeDownloadExpiry = now + 12.0
+                    render(animate: true)
                 case .idle:
-                    break
+                    if let cur = activeDownload, !cur.isCompleted, now >= activeDownloadExpiry {
+                        activeDownload = nil
+                        activeDownloadExpiry = 0
+                        render(animate: true)
+                    }
                 }
             }
             if settings.showConnectivityAlerts {
@@ -807,6 +819,25 @@ final class Controller: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         svc.perform(withItems: urls)
     }
+    private func revealActiveDownload() {
+        guard let dl = activeDownload else { return }
+        let url = URL(fileURLWithPath: dl.filePath)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        dismissActiveDownload()
+    }
+    private func openActiveDownload() {
+        guard let dl = activeDownload else { return }
+        let url = URL(fileURLWithPath: dl.filePath)
+        NSWorkspace.shared.open(url)
+        dismissActiveDownload()
+    }
+    private func dismissActiveDownload() {
+        activeDownload = nil
+        activeDownloadExpiry = 0
+        expanded = false
+        expandedByHover = false
+        render(animate: true)
+    }
     @objc private func volumeMounted(_ note: Notification) {
         guard sessionActive, settings.showVolumeMountAlerts,
               let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
@@ -873,19 +904,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         stopTimerAlarm()
         store.clear()
         shelf.clear()
+        activeDownload = nil
+        activeDownloadExpiry = 0
         showShelf = false
         expanded = false
         updateDisplay()
-        if (activeFaceEvent != nil || hiddenForFaceEnrollment) && now >= activeFaceExpiry {
-            activeFaceEvent = nil
-            activeFaceExpiry = 0
-            hiddenForFaceEnrollment = false
-            if autoExpandedForFace {
-                expanded = false
-                autoExpandedForFace = false
-            }
-            render(animate: true)
-        }
         render(animate: true)
     }
     @objc private func toggle() {
@@ -904,16 +927,12 @@ final class Controller: NSObject, NSApplicationDelegate {
             return
         }
         if let first = displayed.first,
-           (first.id == "download-done" || first.id == "volume-mount"),
+           first.id == "volume-mount",
            let targetURL = pendingRevealURL {
             pendingRevealURL = nil
             store.remove(first.id)
             updateDisplay()
-            if first.id == "download-done" {
-                NSWorkspace.shared.activateFileViewerSelecting([targetURL])
-            } else {
-                NSWorkspace.shared.open(targetURL)
-            }
+            NSWorkspace.shared.open(targetURL)
             return
         }
         expandedByHover = false
@@ -979,6 +998,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private func resolveCapsuleMode() -> TopCapsuleMode {
         if activeFaceEvent != nil { return .face }
+        if activeDownload != nil { return .timer } // 收合 160pt 精簡膠囊，展開 316×104pt 完整顯示檔名與按鈕
         if showShelf || isDragHovered { return .shelf }
         if !displayed.isEmpty { return .activity }
         if activeTimer != nil && nowPlaying != nil { return .splitMusicTimer }

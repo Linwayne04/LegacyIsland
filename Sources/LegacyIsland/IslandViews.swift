@@ -4,6 +4,15 @@ import Combine
 import SwiftUI
 import IslandCore
 
+// 下載活動於靈動島的專屬顯示模型：收合態只顯示極簡圖示＋速率／完成，點一下展開才跳出完整檔名與檔案操作。
+struct DownloadIslandModel: Equatable {
+    let fileName: String
+    let filePath: String
+    let compactStatus: String   // 例如 "4.2 MB/s" 或 "完成"
+    let detailText: String      // 例如 "128.4 MB · 下載中" 或 "128.4 MB · 下載完成"
+    let isCompleted: Bool
+}
+
 // 持久狀態模型：避免每次狀態更新重建 NSHostingView.rootView，讓 SwiftUI 彈簧物理動畫與過渡全程連續 60fps。
 final class IslandViewModel: ObservableObject {
     @Published var activities: [Activity] = []
@@ -17,6 +26,7 @@ final class IslandViewModel: ObservableObject {
     @Published var privacy: PrivacyState = .inactive
     @Published var isScreenRecording: Bool = false
     @Published var faceEvent: FaceEvent? = nil
+    @Published var downloadState: DownloadIslandModel? = nil
     @Published var expanded: Bool = false
     @Published var insideNotch: Bool = false
     @Published var notchWidth: CGFloat? = nil
@@ -35,6 +45,9 @@ final class IslandViewModel: ObservableObject {
     var onRemoveShelfItem: (String) -> Void = { _ in }
     var onClearShelf: () -> Void = {}
     var onAirDropShelf: () -> Void = {}
+    var onRevealDownload: () -> Void = {}
+    var onOpenDownload: () -> Void = {}
+    var onDismissDownload: () -> Void = {}
 }
 
 // 靈動島標準液態彈簧參數（仿 iPhone Dynamic Island 展開過衝與回彈，以及 ControlCenter LiveActivity 動效）。
@@ -334,6 +347,106 @@ private struct FaceIDWidgetView: View {
     }
 }
 
+// 下載專屬靈動島視圖：
+// - 收合態：比照手機靈動島，左側下載／完成圖示，右側僅顯示速率或「完成」，保持極簡不塞長檔名；
+// - 點一下展開：彈出檔案圖示、完整下載檔名、檔案大小／速率與「在 Finder 顯示／開啟」按鈕。
+private struct DownloadCapsuleView: View {
+    let download: DownloadIslandModel
+    let expanded: Bool
+    let privacy: PrivacyState
+    let isScreenRecording: Bool
+    let onReveal: () -> Void
+    let onOpen: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let accent: Color = download.isCompleted ? .green : .cyan
+        if expanded {
+            let url = URL(fileURLWithPath: download.filePath)
+            let fileIcon = NSWorkspace.shared.icon(forFile: download.filePath)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Image(nsImage: fileIcon)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 34, height: 34)
+                        .onDrag {
+                            NSItemProvider(contentsOf: url) ?? NSItemProvider(object: url as NSURL)
+                        }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(download.fileName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(download.detailText)
+                            .font(.system(size: 11))
+                            .foregroundColor(accent.opacity(0.9))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: download.isCompleted ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(accent)
+                }
+
+                if download.isCompleted {
+                    HStack(spacing: 8) {
+                        Button(action: onReveal) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "folder.fill").font(.system(size: 10))
+                                Text("在 Finder 顯示").font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.16))
+                            .clipShape(Capsule())
+                        }.buttonStyle(.plain)
+
+                        Button(action: onOpen) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up.right.square").font(.system(size: 10))
+                                Text("開啟").font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.green.opacity(0.92))
+                            .clipShape(Capsule())
+                        }.buttonStyle(.plain)
+
+                        Spacer(minLength: 0)
+
+                        Button(action: onDismiss) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.65))
+                                .padding(6)
+                                .background(Color.white.opacity(0.12))
+                                .clipShape(Circle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        } else {
+            HStack(spacing: 0) {
+                Image(systemName: download.isCompleted ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(accent)
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    Text(download.compactStatus)
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundColor(accent)
+                        .lineLimit(1)
+                    PrivacyDotsView(privacy: privacy, isScreenRecording: isScreenRecording)
+                }
+            }
+        }
+    }
+}
+
 // 檔案暫存托盤展開視圖（支援拖放加入、二次拖出至其他 App、一鍵 AirDrop 分享、在 Finder 顯示與清除）。
 struct FileShelfExpandedView: View {
     let items: [ShelfItem]
@@ -477,7 +590,7 @@ struct IslandView: View {
     private var attached: Bool { model.notchWidth != nil && !model.insideNotch }
 
     private var isSplitMusicTimer: Bool {
-        model.faceEvent == nil && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
+        model.faceEvent == nil && model.downloadState == nil && activity == nil && !model.showShelf && !model.isDragHovered && model.nowPlaying != nil && model.timerState != nil
     }
 
     private var spokenDetail: String {
@@ -827,6 +940,18 @@ struct IslandView: View {
             )
             .id("face-\(model.expanded)")
             .transition(.liveActivityMorph)
+        } else if let dl = model.downloadState {
+            DownloadCapsuleView(
+                download: dl,
+                expanded: model.expanded,
+                privacy: model.privacy,
+                isScreenRecording: model.isScreenRecording,
+                onReveal: model.onRevealDownload,
+                onOpen: model.onOpenDownload,
+                onDismiss: model.onDismissDownload
+            )
+            .id("dl-\(model.expanded)")
+            .transition(.liveActivityMorph)
         } else if model.showShelf || model.isDragHovered {
             FileShelfExpandedView(
                 items: model.shelfItems,
@@ -864,7 +989,7 @@ struct IslandView: View {
 
     @ViewBuilder
     private func cardView(shape: IslandShape, fillColor: Color) -> some View {
-        let isCompactPill = !model.expanded && model.faceEvent == nil && activity == nil && (model.nowPlaying != nil || model.timerState != nil || !model.shelfItems.isEmpty)
+        let isCompactPill = !model.expanded && model.faceEvent == nil && activity == nil && (model.downloadState != nil || model.nowPlaying != nil || model.timerState != nil || !model.shelfItems.isEmpty)
         let baseHPad: CGFloat = model.expanded ? 18 : (isCompactPill ? 8 : 12)
         let hPad: CGFloat = baseHPad + (attached && model.expanded ? IslandPlacement.flareWidth : 0)
         ZStack {
