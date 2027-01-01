@@ -393,6 +393,7 @@ final class DownloadsFolderMonitor {
         }
 
         let wallNow = Date()
+        let downloadsStdPath = downloadsURL.standardizedFileURL.path
         var entries: [DownloadFileEntry] = []
         entries.reserveCapacity(urls.count)
         for url in urls {
@@ -407,6 +408,7 @@ final class DownloadsFolderMonitor {
             var hasError = false
             var isDirectory = false
             var isActiveTransfer = false
+            var isExplicitlyPaused = false
 
             if isPartial && lower.hasSuffix(".download") {
                 let meta = Self.readSafariDownloadPackage(at: url, fm: fm)
@@ -414,16 +416,20 @@ final class DownloadsFolderMonitor {
                 totalBytes = meta.totalBytes
                 newestMod = meta.newestModDate
                 hasError = meta.hasError
+                if meta.hasError {
+                    isExplicitlyPaused = true
+                }
             } else if let values = try? url.resourceValues(forKeys: Set(keys)) {
                 sizeBytes = Int64(values.fileSize ?? values.totalFileSize ?? 0)
                 newestMod = values.contentModificationDate
                 isDirectory = (values.isDirectory == true && values.isPackage != true)
             }
 
-            // 同時支援瀏覽器暫存檔與直寫傳輸檔（例如 AirDrop / Finder / Safari 直接寫入）的 NSProgress 與 xattr 進度融合。
-            let matchedProgress = liveMap[stdPath] ?? liveMap.first(where: { key, _ in
-                key.hasPrefix(stdPath) || stdPath.hasPrefix(key)
-            })?.value
+            // 精確比對 NSProgress 檔案路徑：僅允許完全相同路徑，或 .download 套件內部子路徑（加 "/" 邊界），
+            // 絕不以目錄前綴（~/Downloads）或無斜線前綴誤套到已完成檔案或其他舊檔案上。
+            let matchedProgress: Progress? = liveMap[stdPath] ?? (isPartial ? liveMap.first(where: { key, _ in
+                key != downloadsStdPath && key.hasPrefix(stdPath + "/")
+            })?.value : nil)
 
             if let prog = matchedProgress {
                 if prog.completedUnitCount > 0 {
@@ -438,11 +444,11 @@ final class DownloadsFolderMonitor {
                 }
                 if prog.isCancelled {
                     hasError = true
-                } else {
-                    hasError = false
-                    if !prog.isPaused {
-                        newestMod = wallNow
-                    }
+                    isExplicitlyPaused = true
+                } else if prog.isPaused {
+                    isExplicitlyPaused = true
+                } else if !hasError {
+                    newestMod = wallNow
                     if !isPartial && frac < 0.999 {
                         isActiveTransfer = true
                     }
@@ -471,7 +477,8 @@ final class DownloadsFolderMonitor {
                 hasDownloadError: hasError,
                 isDirectory: isDirectory,
                 isActiveTransfer: isActiveTransfer,
-                hasQuarantine: quarantined
+                hasQuarantine: quarantined,
+                isExplicitlyPaused: isExplicitlyPaused
             ))
         }
 

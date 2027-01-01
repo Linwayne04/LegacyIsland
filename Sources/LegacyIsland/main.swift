@@ -605,6 +605,10 @@ final class Controller: NSObject, NSApplicationDelegate {
             lastDownloadPoll = now
             switch downloadsMonitor.poll(now: now) {
             case .active(let dl):
+                // 若剛顯示「完成」提示且尚未到期，避免被背景殘留的「已暫停」下載立刻覆蓋掉完成狀態。
+                if let cur = activeDownload, cur.isCompleted, now < activeDownloadExpiry, dl.isPaused {
+                    break
+                }
                 let suffix = dl.activeCount > 1 ? " 等 \(dl.activeCount) 項" : ""
                 let next = DownloadIslandModel(
                     fileName: dl.displayName + suffix,

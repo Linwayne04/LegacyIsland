@@ -171,6 +171,39 @@ final class DownloadAndBluetoothTests: XCTestCase {
         )
     }
 
+    func testMojibakeZipExtractedWithOldMtimeAndInstantExplicitPause() {
+        var tracker = DownloadTracker()
+        XCTAssertEqual(tracker.update(entries: [], now: 1.0), .idle)
+
+        // 模擬真實 Safari 案例：亂碼 .zip.download 進行中，點擊暫停立刻反映（不需等 3.5 秒）
+        let partialPath = "/dl/mojibake.zip.download"
+        let p1 = DownloadFileEntry(path: partialPath, name: "mojibake.zip.download", sizeBytes: 1_000_000, totalBytes: 5_900_000, modifiedAgeSeconds: 0)
+        guard case .active(let s1) = tracker.update(entries: [p1], now: 2.0) else {
+            return XCTFail("Expected active")
+        }
+        XCTAssertFalse(s1.isPaused)
+
+        let pPaused = DownloadFileEntry(path: partialPath, name: "mojibake.zip.download", sizeBytes: 1_000_000, totalBytes: 5_900_000, modifiedAgeSeconds: 0, hasDownloadError: true, isExplicitlyPaused: true)
+        guard case .active(let sPaused) = tracker.update(entries: [pPaused], now: 2.5) else {
+            return XCTFail("Expected immediate paused state")
+        }
+        XCTAssertTrue(sPaused.isPaused)
+
+        // 恢復並完成，Safari 自動解壓成不同檔名且保留 4 年前壓縮檔內 mtime 的 .exe
+        let pResumed = DownloadFileEntry(path: partialPath, name: "mojibake.zip.download", sizeBytes: 5_900_000, totalBytes: 5_900_000, modifiedAgeSeconds: 0)
+        guard case .active = tracker.update(entries: [pResumed], now: 3.0) else {
+            return XCTFail("Expected resumed")
+        }
+        let extractedExe = DownloadFileEntry(path: "/dl/Driver.exe", name: "Driver.exe", sizeBytes: 6_692_517, modifiedAgeSeconds: 140_000_000, hasQuarantine: true)
+        XCTAssertEqual(
+            tracker.update(entries: [extractedExe], now: 3.5),
+            .completed(displayName: "Driver.exe", path: "/dl/Driver.exe", sizeBytes: 6_692_517)
+        )
+        // 若下一拍對同檔案誤帶殘留 isActiveTransfer，防抖機制不得覆蓋完成狀態
+        let lingering = DownloadFileEntry(path: "/dl/Driver.exe", name: "Driver.exe", sizeBytes: 6_692_517, explicitProgress: 0.99, modifiedAgeSeconds: 0, isActiveTransfer: true)
+        XCTAssertEqual(tracker.update(entries: [lingering], now: 4.0), .idle)
+    }
+
     func testBluetoothBatteryFormatting() {
         let airpods = BluetoothBatteryInfo(deviceName: "AirPods Pro", leftPercent: 90, rightPercent: 80, casePercent: 65)
         XCTAssertEqual(airpods.detailText, "藍牙已連線 · 左 90% · 右 80% · 盒 65%")

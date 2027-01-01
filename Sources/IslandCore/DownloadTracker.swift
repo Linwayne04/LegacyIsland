@@ -13,6 +13,7 @@ public struct DownloadFileEntry: Equatable {
     public let isDirectory: Bool
     public let isActiveTransfer: Bool
     public let hasQuarantine: Bool
+    public let isExplicitlyPaused: Bool
 
     public static let partialSuffixes = [".crdownload", ".download", ".part", ".tmpdownload"]
 
@@ -26,7 +27,8 @@ public struct DownloadFileEntry: Equatable {
         hasDownloadError: Bool = false,
         isDirectory: Bool = false,
         isActiveTransfer: Bool = false,
-        hasQuarantine: Bool = false
+        hasQuarantine: Bool = false,
+        isExplicitlyPaused: Bool = false
     ) {
         self.path = path
         self.name = name
@@ -48,6 +50,7 @@ public struct DownloadFileEntry: Equatable {
         self.isDirectory = isDirectory
         self.isActiveTransfer = isActiveTransfer
         self.hasQuarantine = hasQuarantine
+        self.isExplicitlyPaused = isExplicitlyPaused
     }
 
     // 是否屬於進行中的下載／傳輸項目（含瀏覽器暫存副檔名或 NSProgress / xattr 進行中的直寫檔案）。
@@ -169,6 +172,7 @@ public struct DownloadTracker {
     private var partials: [String: TrackedPartial] = [:]
     private var ignoredStaleBytes: [String: Int64] = [:]
     private var recentlyVanished: [String: VanishedPartial] = [:]
+    private var recentlyCompletedUntil: [String: TimeInterval] = [:]
 
     public init() {}
 
@@ -178,7 +182,12 @@ public struct DownloadTracker {
     }
 
     public mutating func update(entries: [DownloadFileEntry], now: TimeInterval) -> DownloadTrackerEvent {
-        let activeEntries = entries.filter(\.isInProgressItem)
+        // 清理已過期的剛完成防抖紀錄
+        for (path, until) in recentlyCompletedUntil where now >= until {
+            recentlyCompletedUntil.removeValue(forKey: path)
+        }
+
+        let activeEntries = entries.filter { $0.isInProgressItem && recentlyCompletedUntil[$0.path] == nil }
         let finalEntries = entries.filter { !$0.isInProgressItem }
         let finalByName: [String: DownloadFileEntry] = Dictionary(
             finalEntries.map { ($0.name, $0) },
@@ -238,7 +247,7 @@ public struct DownloadTracker {
                     prev.isPaused = false
                 } else {
                     let stalledFor = now - prev.lastGrowthTime
-                    if entry.hasDownloadError || stalledFor >= Self.pauseStallThreshold {
+                    if entry.hasDownloadError || entry.isExplicitlyPaused || stalledFor >= Self.pauseStallThreshold {
                         prev.isPaused = true
                         prev.smoothedSpeed = 0
                     } else {
@@ -327,6 +336,7 @@ public struct DownloadTracker {
             if let finished = matched {
                 recentlyVanished.removeValue(forKey: oldPath)
                 consumedFinalPaths.insert(finished.path)
+                recentlyCompletedUntil[finished.path] = now + 4.0
                 let reportedBytes = finished.sizeBytes > 0 ? finished.sizeBytes : vanished.lastBytes
                 completedEvent = .completed(
                     displayName: finished.name,
@@ -347,6 +357,7 @@ public struct DownloadTracker {
                     && (entry.sizeBytes > 0 || entry.hasQuarantine)
             }
             if let fast = fastCandidates.sorted(by: { $0.sizeBytes > $1.sizeBytes }).first {
+                recentlyCompletedUntil[fast.path] = now + 4.0
                 completedEvent = .completed(
                     displayName: fast.name,
                     path: fast.path,
