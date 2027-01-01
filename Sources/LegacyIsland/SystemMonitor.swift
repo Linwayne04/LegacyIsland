@@ -283,6 +283,7 @@ final class DownloadsFolderMonitor {
     private var progressSubscriber: Any?
     private let progressLock = NSLock()
     private var liveProgressByPath: [String: Progress] = [:]
+    private var pendingProgressEvent = false
 
     init() {
         let baseHome: String
@@ -309,11 +310,14 @@ final class DownloadsFolderMonitor {
                 ?? UUID().uuidString
             self.progressLock.lock()
             self.liveProgressByPath[key] = progress
+            self.pendingProgressEvent = true
             self.progressLock.unlock()
             return { [weak self] in
                 guard let self = self else { return }
                 self.progressLock.lock()
                 self.liveProgressByPath.removeValue(forKey: key)
+                // 檔案進度取消訂閱（通常代表下載完成並改名／解壓）：強制下一次輪詢立刻全掃描，不錯過完成事件。
+                self.pendingProgressEvent = true
                 self.progressLock.unlock()
             }
         }
@@ -327,11 +331,19 @@ final class DownloadsFolderMonitor {
         return String(cString: dir)
     }
 
-    private func snapshotLiveProgress() -> [String: Progress] {
+    private func snapshotLiveProgress() -> (map: [String: Progress], hadEvent: Bool) {
         progressLock.lock()
-        let copy = liveProgressByPath
+        var resolved: [String: Progress] = [:]
+        for (key, prog) in liveProgressByPath {
+            let liveKey = (prog.fileURL?.standardizedFileURL.path)
+                ?? (prog.userInfo[.fileURLKey] as? URL)?.standardizedFileURL.path
+                ?? key
+            resolved[liveKey] = prog
+        }
+        let hadEvent = pendingProgressEvent
+        pendingProgressEvent = false
         progressLock.unlock()
-        return copy
+        return (resolved, hadEvent)
     }
 
     // 讀取 macOS 系統／Safari 寫入的 com.apple.progress.fractionCompleted 擴充屬性（0.0...1.0）。
@@ -350,8 +362,13 @@ final class DownloadsFolderMonitor {
         return nil
     }
 
+    private static func hasQuarantineXattr(atPath path: String) -> Bool {
+        getxattr(path, "com.apple.quarantine", nil, 0, 0, 0) > 0
+    }
+
     func poll(now: TimeInterval) -> DownloadTrackerEvent {
-        let liveMap = snapshotLiveProgress()
+        let progressSnap = snapshotLiveProgress()
+        let liveMap = progressSnap.map
         let hasSubscribedProgress = !liveMap.isEmpty
 
         let fm = FileManager.default
@@ -359,14 +376,14 @@ final class DownloadsFolderMonitor {
               let mtime = attrs[.modificationDate] as? Date else {
             return .idle
         }
-        // 無進行中下載、無 NSProgress 訂閱且目錄未變更時每 4 秒輕量巡檢一次，其餘略過以省電。
-        if !hasActivePartial && !hasSubscribedProgress && lastDirMtime == mtime && (now - lastFullScan) < 4.0 {
+        // 無進行中下載、無待完成寬限追蹤、無 NSProgress 事件且目錄未變更時每 4 秒輕量巡檢一次，其餘略過以省電。
+        if !hasActivePartial && !hasSubscribedProgress && !progressSnap.hadEvent && lastDirMtime == mtime && (now - lastFullScan) < 4.0 {
             return .idle
         }
         lastDirMtime = mtime
         lastFullScan = now
 
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey, .contentModificationDateKey]
         guard let urls = try? fm.contentsOfDirectory(
             at: downloadsURL,
             includingPropertiesForKeys: keys,
@@ -388,6 +405,8 @@ final class DownloadsFolderMonitor {
             var explicitProgress: Double? = nil
             var newestMod: Date? = nil
             var hasError = false
+            var isDirectory = false
+            var isActiveTransfer = false
 
             if isPartial && lower.hasSuffix(".download") {
                 let meta = Self.readSafariDownloadPackage(at: url, fm: fm)
@@ -398,36 +417,50 @@ final class DownloadsFolderMonitor {
             } else if let values = try? url.resourceValues(forKeys: Set(keys)) {
                 sizeBytes = Int64(values.fileSize ?? values.totalFileSize ?? 0)
                 newestMod = values.contentModificationDate
+                isDirectory = (values.isDirectory == true && values.isPackage != true)
             }
 
-            if isPartial {
-                // 優先融合官方 NSProgress 檔案訂閱的即時進度（Safari / AirDrop / Finder 原生通道）
-                let matchedProgress = liveMap[stdPath] ?? liveMap.first(where: { key, _ in
-                    key.hasPrefix(stdPath) || stdPath.hasPrefix(key)
-                })?.value
-                if let prog = matchedProgress {
-                    if prog.completedUnitCount > 0 {
-                        sizeBytes = max(sizeBytes, prog.completedUnitCount)
-                    }
-                    if prog.totalUnitCount > 0 {
-                        totalBytes = prog.totalUnitCount
-                    }
-                    let frac = prog.fractionCompleted
-                    if frac.isFinite && frac >= 0 && frac <= 1 {
-                        explicitProgress = frac
-                    }
-                    if prog.isPaused || prog.isCancelled {
-                        hasError = true
-                    } else {
-                        hasError = false
+            // 同時支援瀏覽器暫存檔與直寫傳輸檔（例如 AirDrop / Finder / Safari 直接寫入）的 NSProgress 與 xattr 進度融合。
+            let matchedProgress = liveMap[stdPath] ?? liveMap.first(where: { key, _ in
+                key.hasPrefix(stdPath) || stdPath.hasPrefix(key)
+            })?.value
+
+            if let prog = matchedProgress {
+                if prog.completedUnitCount > 0 {
+                    sizeBytes = max(sizeBytes, prog.completedUnitCount)
+                }
+                if prog.totalUnitCount > 0 {
+                    totalBytes = prog.totalUnitCount
+                }
+                let frac = prog.fractionCompleted
+                if frac.isFinite && frac >= 0 && frac <= 1 {
+                    explicitProgress = frac
+                }
+                if prog.isCancelled {
+                    hasError = true
+                } else {
+                    hasError = false
+                    if !prog.isPaused {
                         newestMod = wallNow
                     }
-                } else if let xFrac = Self.readXattrProgress(atPath: stdPath) {
+                    if !isPartial && frac < 0.999 {
+                        isActiveTransfer = true
+                    }
+                }
+            } else if let xFrac = Self.readXattrProgress(atPath: stdPath) {
+                if isPartial {
                     explicitProgress = xFrac
+                } else if xFrac < 0.999 {
+                    let modAge = newestMod.map { max(0, wallNow.timeIntervalSince($0)) } ?? 0
+                    if modAge <= DownloadTracker.staleInitialAgeLimit {
+                        explicitProgress = xFrac
+                        isActiveTransfer = true
+                    }
                 }
             }
 
             let age = newestMod.map { max(0, wallNow.timeIntervalSince($0)) }
+            let quarantined = !isPartial && Self.hasQuarantineXattr(atPath: stdPath)
             entries.append(DownloadFileEntry(
                 path: url.path,
                 name: name,
@@ -435,16 +468,15 @@ final class DownloadsFolderMonitor {
                 totalBytes: totalBytes,
                 explicitProgress: explicitProgress,
                 modifiedAgeSeconds: age,
-                hasDownloadError: hasError
+                hasDownloadError: hasError,
+                isDirectory: isDirectory,
+                isActiveTransfer: isActiveTransfer,
+                hasQuarantine: quarantined
             ))
         }
 
         let event = tracker.update(entries: entries, now: now)
-        if case .active = event {
-            hasActivePartial = true
-        } else {
-            hasActivePartial = false
-        }
+        hasActivePartial = tracker.isMonitoringPendingCompletion
         return event
     }
 

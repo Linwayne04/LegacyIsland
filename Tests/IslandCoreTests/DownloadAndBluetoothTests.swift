@@ -84,6 +84,93 @@ final class DownloadAndBluetoothTests: XCTestCase {
         XCTAssertFalse(DownloadFileEntry(path: "/a/x.zip", name: "x.zip", sizeBytes: 10).isPartial)
     }
 
+    func testDuplicateRenameAndSafariAutoUnzipCompletion() {
+        var tracker = DownloadTracker()
+        let existing = DownloadFileEntry(path: "/dl/App.dmg", name: "App.dmg", sizeBytes: 5_000_000, modifiedAgeSeconds: 3600)
+
+        // 啟動基線含既有檔案 App.dmg -> 不得誤報完成
+        XCTAssertEqual(tracker.update(entries: [existing], now: 1.0), .idle)
+
+        // 重新下載同名檔：Safari 先建立 App.dmg.download，完成後自動改名為 App 2.dmg
+        let partial = DownloadFileEntry(path: "/dl/App.dmg.download", name: "App.dmg.download", sizeBytes: 2_500_000, totalBytes: 5_000_000, modifiedAgeSeconds: 0)
+        guard case .active = tracker.update(entries: [existing, partial], now: 2.0) else {
+            return XCTFail("Expected active state for duplicate download")
+        }
+        let renamed = DownloadFileEntry(path: "/dl/App 2.dmg", name: "App 2.dmg", sizeBytes: 5_000_000, modifiedAgeSeconds: 0)
+        XCTAssertEqual(
+            tracker.update(entries: [existing, renamed], now: 3.0),
+            .completed(displayName: "App 2.dmg", path: "/dl/App 2.dmg", sizeBytes: 5_000_000)
+        )
+
+        // Safari 自動解壓縮：Bundle.zip.download 消失後隔 1 秒才出現解壓出的資料夾 Bundle/（sizeBytes=0）
+        let zipPartial = DownloadFileEntry(path: "/dl/Bundle.zip.download", name: "Bundle.zip.download", sizeBytes: 4_200_000, totalBytes: 4_200_000, modifiedAgeSeconds: 0)
+        guard case .active = tracker.update(entries: [existing, renamed, zipPartial], now: 10.0) else {
+            return XCTFail("Expected active state for zip download")
+        }
+        // 中間一拍暫存檔已消失、解壓資料夾尚未寫出 -> 進入寬限期且保持高頻監控
+        XCTAssertEqual(tracker.update(entries: [existing, renamed], now: 10.5), .idle)
+        XCTAssertTrue(tracker.isMonitoringPendingCompletion)
+
+        // 下一拍解壓資料夾出現 -> 正確回報完成並沿用先前已下載位元組大小
+        let unzippedDir = DownloadFileEntry(path: "/dl/Bundle", name: "Bundle", sizeBytes: 0, modifiedAgeSeconds: 0, isDirectory: true)
+        XCTAssertEqual(
+            tracker.update(entries: [existing, renamed, unzippedDir], now: 11.0),
+            .completed(displayName: "Bundle", path: "/dl/Bundle", sizeBytes: 4_200_000)
+        )
+        XCTAssertFalse(tracker.isMonitoringPendingCompletion)
+    }
+
+    func testChromiumUnconfirmedRenameAndCancelledDownload() {
+        var tracker = DownloadTracker()
+        XCTAssertEqual(tracker.update(entries: [], now: 1.0), .idle)
+
+        // Chrome Unconfirmed 暫存檔完成後改名為真實檔名
+        let crPartial = DownloadFileEntry(path: "/dl/Unconfirmed 839201.crdownload", name: "Unconfirmed 839201.crdownload", sizeBytes: 1_500_000, modifiedAgeSeconds: 0)
+        guard case .active = tracker.update(entries: [crPartial], now: 2.0) else {
+            return XCTFail("Expected active state for Chrome download")
+        }
+        let realFile = DownloadFileEntry(path: "/dl/Installer-v2.pkg", name: "Installer-v2.pkg", sizeBytes: 3_000_000, modifiedAgeSeconds: 0)
+        XCTAssertEqual(
+            tracker.update(entries: [realFile], now: 3.0),
+            .completed(displayName: "Installer-v2.pkg", path: "/dl/Installer-v2.pkg", sizeBytes: 3_000_000)
+        )
+
+        // 使用者取消下載：暫存檔刪除且無任何新檔案出現，超過寬限期後靜默回到閒置（絕不誤報完成）
+        let cancelPartial = DownloadFileEntry(path: "/dl/CancelMe.dmg.download", name: "CancelMe.dmg.download", sizeBytes: 800_000, totalBytes: 9_000_000, modifiedAgeSeconds: 0)
+        guard case .active = tracker.update(entries: [realFile, cancelPartial], now: 10.0) else {
+            return XCTFail("Expected active state before cancel")
+        }
+        XCTAssertEqual(tracker.update(entries: [realFile], now: 11.0), .idle)
+        XCTAssertEqual(tracker.update(entries: [realFile], now: 15.0), .idle)
+        XCTAssertFalse(tracker.isMonitoringPendingCompletion)
+    }
+
+    func testUltraFastDownloadAndDirectProgressTransferCompletion() {
+        var tracker = DownloadTracker()
+        let oldFile = DownloadFileEntry(path: "/dl/Existing.pdf", name: "Existing.pdf", sizeBytes: 200_000, modifiedAgeSeconds: 9999)
+        XCTAssertEqual(tracker.update(entries: [oldFile], now: 1.0), .idle)
+
+        // 極快下載（< 0.5 秒完成，從未看到 .download 暫存檔）-> 仍應顯示完成
+        let quickPDF = DownloadFileEntry(path: "/dl/Report.pdf", name: "Report.pdf", sizeBytes: 350_000, modifiedAgeSeconds: 0, hasQuarantine: true)
+        XCTAssertEqual(
+            tracker.update(entries: [oldFile, quickPDF], now: 1.5),
+            .completed(displayName: "Report.pdf", path: "/dl/Report.pdf", sizeBytes: 350_000)
+        )
+
+        // 非暫存檔但帶有 NSProgress / xattr 進行中標記（例如 AirDrop 接收）-> 先顯示進度，完成後顯示完成
+        let airDropActive = DownloadFileEntry(path: "/dl/Photo.heic", name: "Photo.heic", sizeBytes: 1_200_000, totalBytes: 2_400_000, explicitProgress: 0.5, modifiedAgeSeconds: 0, isActiveTransfer: true)
+        guard case .active(let state) = tracker.update(entries: [oldFile, quickPDF, airDropActive], now: 5.0) else {
+            return XCTFail("Expected active state for AirDrop transfer")
+        }
+        XCTAssertEqual(state.compactStatus, "50%")
+
+        let airDropDone = DownloadFileEntry(path: "/dl/Photo.heic", name: "Photo.heic", sizeBytes: 2_400_000, explicitProgress: 1.0, modifiedAgeSeconds: 0, isActiveTransfer: false, hasQuarantine: true)
+        XCTAssertEqual(
+            tracker.update(entries: [oldFile, quickPDF, airDropDone], now: 6.0),
+            .completed(displayName: "Photo.heic", path: "/dl/Photo.heic", sizeBytes: 2_400_000)
+        )
+    }
+
     func testBluetoothBatteryFormatting() {
         let airpods = BluetoothBatteryInfo(deviceName: "AirPods Pro", leftPercent: 90, rightPercent: 80, casePercent: 65)
         XCTAssertEqual(airpods.detailText, "藍牙已連線 · 左 90% · 右 80% · 盒 65%")

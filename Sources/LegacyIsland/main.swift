@@ -623,11 +623,14 @@ final class Controller: NSObject, NSApplicationDelegate {
                     activeDownloadExpiry = now + 5.0
                 }
             case .completed(let name, let path, let bytes):
+                let detail = bytes > 0
+                    ? "下載完成 · \(ByteRateFormatter.formatBytes(bytes))"
+                    : "下載完成"
                 activeDownload = DownloadIslandModel(
                     fileName: name,
                     filePath: path,
                     compactStatus: "完成",
-                    detailText: "下載完成 · \(ByteRateFormatter.formatBytes(bytes))",
+                    detailText: detail,
                     progress: 1.0,
                     isPaused: false,
                     isCompleted: true

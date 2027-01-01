@@ -10,6 +10,9 @@ public struct DownloadFileEntry: Equatable {
     public let modifiedAgeSeconds: TimeInterval?
     public let hasDownloadError: Bool
     public let isPartial: Bool
+    public let isDirectory: Bool
+    public let isActiveTransfer: Bool
+    public let hasQuarantine: Bool
 
     public static let partialSuffixes = [".crdownload", ".download", ".part", ".tmpdownload"]
 
@@ -20,7 +23,10 @@ public struct DownloadFileEntry: Equatable {
         totalBytes: Int64? = nil,
         explicitProgress: Double? = nil,
         modifiedAgeSeconds: TimeInterval? = nil,
-        hasDownloadError: Bool = false
+        hasDownloadError: Bool = false,
+        isDirectory: Bool = false,
+        isActiveTransfer: Bool = false,
+        hasQuarantine: Bool = false
     ) {
         self.path = path
         self.name = name
@@ -39,6 +45,14 @@ public struct DownloadFileEntry: Equatable {
         self.hasDownloadError = hasDownloadError
         let lower = name.lowercased()
         self.isPartial = Self.partialSuffixes.contains { lower.hasSuffix($0) }
+        self.isDirectory = isDirectory
+        self.isActiveTransfer = isActiveTransfer
+        self.hasQuarantine = hasQuarantine
+    }
+
+    // 是否屬於進行中的下載／傳輸項目（含瀏覽器暫存副檔名或 NSProgress / xattr 進行中的直寫檔案）。
+    public var isInProgressItem: Bool {
+        isPartial || isActiveTransfer
     }
 
     // 去除瀏覽器暫存副檔名後的顯示檔名（例如 "Archive.zip.crdownload" -> "Archive.zip"）。
@@ -124,7 +138,8 @@ public enum ByteRateFormatter {
 }
 
 // 追蹤瀏覽器下載目錄中的進行中檔案、進度比例、暫停／恢復、即時速度與完成事件。
-// 自動忽略啟動前早已殘留或已取消的陳舊暫存檔，避免舊殘檔長時間卡住靈動島。
+// 自動忽略啟動前早已殘留或已取消的陳舊暫存檔，避免舊殘檔長時間卡住靈動島；
+// 並支援同名重複改名（foo 2.dmg）、Safari 自動解壓縮（.zip -> 資料夾）、Chromium Unconfirmed 改名與超快下載完成偵測。
 public struct DownloadTracker {
     private struct TrackedPartial {
         let cleanedName: String
@@ -135,27 +150,70 @@ public struct DownloadTracker {
         var isPaused: Bool
     }
 
+    private struct VanishedPartial {
+        let cleanedName: String
+        let stem: String
+        let lastBytes: Int64
+        let vanishedAt: TimeInterval
+    }
+
     // 超過此秒數無任何位元組增長即判定為已暫停；暫停過久則自動淡出忽略直到再次增長。
     public static let pauseStallThreshold: TimeInterval = 3.5
     public static let staleInitialAgeLimit: TimeInterval = 30.0
     public static let pausedAutoRetireLimit: TimeInterval = 90.0
+    // 暫存檔消失後保留的寬限秒數，供 Safari 完成搬移或自動解壓縮成目標資料夾。
+    public static let completionGraceWindow: TimeInterval = 3.5
 
+    private var hasBaseline = false
+    private var knownFinalSizes: [String: Int64] = [:]
     private var partials: [String: TrackedPartial] = [:]
     private var ignoredStaleBytes: [String: Int64] = [:]
+    private var recentlyVanished: [String: VanishedPartial] = [:]
 
     public init() {}
 
+    // 若仍有進行中暫存檔或剛結束待對應最終檔案的下載，通知呼叫端維持高頻輪詢以免錯過完成事件。
+    public var isMonitoringPendingCompletion: Bool {
+        !partials.isEmpty || !recentlyVanished.isEmpty
+    }
+
     public mutating func update(entries: [DownloadFileEntry], now: TimeInterval) -> DownloadTrackerEvent {
-        let partialEntries = entries.filter(\.isPartial)
+        let activeEntries = entries.filter(\.isInProgressItem)
+        let finalEntries = entries.filter { !$0.isInProgressItem }
         let finalByName: [String: DownloadFileEntry] = Dictionary(
-            entries.filter { !$0.isPartial }.map { ($0.name, $0) },
+            finalEntries.map { ($0.name, $0) },
             uniquingKeysWith: { first, second in second.sizeBytes >= first.sizeBytes ? second : first }
         )
+
+        // 找出本輪相較上一快照新出現（或從 0 轉為實質大小／剛被覆寫）的最終檔案與解壓資料夾。
+        var newlyAppearedFinals: [DownloadFileEntry] = []
+        if hasBaseline {
+            for entry in finalEntries {
+                if let prevSize = knownFinalSizes[entry.path] {
+                    if (prevSize == 0 && entry.sizeBytes > 0)
+                        || (entry.sizeBytes != prevSize && (entry.modifiedAgeSeconds.map { $0 <= 10.0 } ?? true)) {
+                        newlyAppearedFinals.append(entry)
+                    }
+                } else {
+                    newlyAppearedFinals.append(entry)
+                }
+            }
+        }
+
+        // 更新非暫存檔案基線快照（首次呼叫僅建基線，絕不把舊檔案誤報為完成）。
+        var nextKnownFinals: [String: Int64] = [:]
+        nextKnownFinals.reserveCapacity(finalEntries.count)
+        for entry in finalEntries {
+            nextKnownFinals[entry.path] = entry.sizeBytes
+        }
+        knownFinalSizes = nextKnownFinals
+        let wasInitialized = hasBaseline
+        hasBaseline = true
 
         var currentKeys = Set<String>()
         var activeStates: [ActiveDownloadState] = []
 
-        for entry in partialEntries.sorted(by: { $0.sizeBytes > $1.sizeBytes }) {
+        for entry in activeEntries.sorted(by: { $0.sizeBytes > $1.sizeBytes }) {
             currentKeys.insert(entry.path)
 
             // 檢查是否為先前已忽略的陳舊殘檔；唯有位元組再次增長（使用者重新繼續下載）才重新啟用追蹤。
@@ -239,15 +297,60 @@ public struct DownloadTracker {
             ignoredStaleBytes.removeValue(forKey: key)
         }
 
-        // 檢查已消失的追蹤暫存檔是否已轉為最終完成檔案
-        var completedEvent: DownloadTrackerEvent?
+        // 已消失的追蹤暫存檔先移入寬限清單（避免 Safari 搬移／解壓跨越輪詢邊界時被提前丟棄）
         for (oldPath, tracked) in partials where !currentKeys.contains(oldPath) {
             partials.removeValue(forKey: oldPath)
-            if let finished = finalByName[tracked.cleanedName] {
+            recentlyVanished[oldPath] = VanishedPartial(
+                cleanedName: tracked.cleanedName,
+                stem: Self.normalizedStem(of: tracked.cleanedName),
+                lastBytes: tracked.lastBytes,
+                vanishedAt: now
+            )
+        }
+
+        // 依優先順序將寬限清單內的已完成暫存檔對應到最終輸出檔案或解壓資料夾：
+        // 1. 新出現的精確同名檔案；2. 新出現的同詞幹檔案／資料夾（foo 2.dmg、archive.zip -> archive）；
+        // 3. 覆寫既有同名檔且修改時間在 15 秒內；4. 本輪任意新出現項目（Chrome Unconfirmed / Content-Disposition 改名）。
+        var completedEvent: DownloadTrackerEvent?
+        var consumedFinalPaths = Set<String>()
+        for (oldPath, vanished) in recentlyVanished {
+            let availableNew = newlyAppearedFinals.filter { !consumedFinalPaths.contains($0.path) }
+            let matched: DownloadFileEntry? =
+                availableNew.first(where: { $0.name == vanished.cleanedName })
+                ?? availableNew.first(where: { Self.stemMatches(candidateName: $0.name, expectedStem: vanished.stem) })
+                ?? finalByName[vanished.cleanedName].flatMap { entry in
+                    let isFresh = entry.modifiedAgeSeconds.map { $0 <= 15.0 } ?? true
+                    return (isFresh && !consumedFinalPaths.contains(entry.path)) ? entry : nil
+                }
+                ?? availableNew.sorted(by: { $0.sizeBytes > $1.sizeBytes }).first
+
+            if let finished = matched {
+                recentlyVanished.removeValue(forKey: oldPath)
+                consumedFinalPaths.insert(finished.path)
+                let reportedBytes = finished.sizeBytes > 0 ? finished.sizeBytes : vanished.lastBytes
                 completedEvent = .completed(
                     displayName: finished.name,
                     path: finished.path,
-                    sizeBytes: finished.sizeBytes
+                    sizeBytes: reportedBytes
+                )
+            } else if now - vanished.vanishedAt > Self.completionGraceWindow {
+                // 超過寬限秒數仍無任何對應檔案（例如使用者手動取消下載），靜默清除不誤報完成。
+                recentlyVanished.removeValue(forKey: oldPath)
+            }
+        }
+
+        // 補抓極快完成（< 0.5 秒，在兩次輪詢間即完成改名或解壓）的下載檔案，避免從未看過暫存檔而漏報完成。
+        if completedEvent == nil, wasInitialized, recentlyVanished.isEmpty {
+            let fastCandidates = newlyAppearedFinals.filter { entry in
+                !consumedFinalPaths.contains(entry.path)
+                    && !entry.name.hasPrefix(".")
+                    && (entry.sizeBytes > 0 || entry.hasQuarantine)
+            }
+            if let fast = fastCandidates.sorted(by: { $0.sizeBytes > $1.sizeBytes }).first {
+                completedEvent = .completed(
+                    displayName: fast.name,
+                    path: fast.path,
+                    sizeBytes: fast.sizeBytes
                 )
             }
         }
@@ -269,6 +372,27 @@ public struct DownloadTracker {
             ))
         }
         return .idle
+    }
+
+    // 萃取檔名核心詞幹（去除 .tar.gz / .zip / .dmg 等副檔名並轉小寫），供重複編號與解壓縮比對。
+    private static func normalizedStem(of fileName: String) -> String {
+        let lower = fileName.lowercased()
+        let compoundSuffixes = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
+        for s in compoundSuffixes where lower.hasSuffix(s) {
+            return String(lower.dropLast(s.count))
+        }
+        let stem = (lower as NSString).deletingPathExtension
+        return stem.isEmpty ? lower : stem
+    }
+
+    private static func stemMatches(candidateName: String, expectedStem: String) -> Bool {
+        guard !expectedStem.isEmpty else { return false }
+        let candStem = normalizedStem(of: candidateName)
+        if candStem == expectedStem { return true }
+        for sep in [" ", "-", "_", "("] {
+            if candStem.hasPrefix(expectedStem + sep) { return true }
+        }
+        return false
     }
 }
 
