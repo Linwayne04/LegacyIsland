@@ -26,6 +26,8 @@ final class FixedSpace {
     private typealias Hide = @convention(c) (Int32, CFArray) -> Int32
     private typealias Destroy = @convention(c) (Int32, UInt64) -> Int32
     private typealias AddWindows = @convention(c) (Int32, UInt64, CFArray, Int32) -> Int32
+    private typealias AddWindowsSpaces = @convention(c) (Int32, CFArray, CFArray) -> Void
+    private typealias RemoveWindowsSpaces = @convention(c) (Int32, CFArray, CFArray) -> Void
     private typealias OrderWindow = @convention(c) (Int32, Int32, Int32, Int32) -> Int32
     private typealias SetWindowLevel = @convention(c) (Int32, Int32, Int32) -> Int32
 
@@ -38,6 +40,8 @@ final class FixedSpace {
     private let hideSpaces: Hide?
     private let destroySpace: Destroy?
     private let addWindows: AddWindows
+    private let addWindowsSpaces: AddWindowsSpaces?
+    private let removeWindowsSpaces: RemoveWindowsSpaces?
     private let orderWindow: OrderWindow?
     private let setWindowLevel: SetWindowLevel?
 
@@ -53,6 +57,8 @@ final class FixedSpace {
         hideSpaces = dlsym(handle, "SLSHideSpaces").map { unsafeBitCast($0, to: Hide.self) }
         destroySpace = dlsym(handle, "SLSSpaceDestroy").map { unsafeBitCast($0, to: Destroy.self) }
         addWindows = unsafeBitCast(add, to: AddWindows.self)
+        addWindowsSpaces = dlsym(handle, "CGSAddWindowsToSpaces").map { unsafeBitCast($0, to: AddWindowsSpaces.self) }
+        removeWindowsSpaces = dlsym(handle, "CGSRemoveWindowsFromSpaces").map { unsafeBitCast($0, to: RemoveWindowsSpaces.self) }
         orderWindow = dlsym(handle, "CGSOrderWindow").map { unsafeBitCast($0, to: OrderWindow.self) }
         setWindowLevel = dlsym(handle, "CGSSetWindowLevel").map { unsafeBitCast($0, to: SetWindowLevel.self) }
 
@@ -85,11 +91,16 @@ final class FixedSpace {
         let desktopLevel = Int32(CGWindowLevelForKey(.statusWindow)) + 1
         window.level = NSWindow.Level(rawValue: Int(desktopLevel))
         let wid = Int32(window.windowNumber)
+        let wArr = [NSNumber(value: window.windowNumber)] as CFArray
+        window.orderFrontRegardless()
+        if lockSpace != 0 {
+            removeWindowsSpaces?(connection, wArr, [NSNumber(value: lockSpace)] as CFArray)
+        }
         if desktopSpace != 0 {
-            _ = addWindows(connection, desktopSpace, [NSNumber(value: window.windowNumber)] as CFArray, 7)
+            _ = addWindows(connection, desktopSpace, wArr, 7)
+            addWindowsSpaces?(connection, wArr, [NSNumber(value: desktopSpace)] as CFArray)
         }
         _ = setWindowLevel?(connection, wid, desktopLevel)
-        window.orderFrontRegardless()
         _ = orderWindow?(connection, wid, 1, 0)
     }
 
@@ -106,12 +117,27 @@ final class FixedSpace {
         let shieldLevel = CGShieldingWindowLevel() + 2
         window.level = NSWindow.Level(rawValue: Int(shieldLevel))
         let wid = Int32(window.windowNumber)
-        if lockSpace != 0 {
-            _ = addWindows(connection, lockSpace, [NSNumber(value: window.windowNumber)] as CFArray, 7)
-        }
+        let wArr = [NSNumber(value: window.windowNumber)] as CFArray
         window.orderFrontRegardless()
+        if desktopSpace != 0 {
+            removeWindowsSpaces?(connection, wArr, [NSNumber(value: desktopSpace)] as CFArray)
+        }
+        if lockSpace != 0 {
+            _ = addWindows(connection, lockSpace, wArr, 7)
+            addWindowsSpaces?(connection, wArr, [NSNumber(value: lockSpace)] as CFArray)
+        }
         _ = setWindowLevel?(connection, wid, shieldLevel)
         _ = orderWindow?(connection, wid, 1, 0)
+    }
+
+    func isWindowOnscreen(_ window: NSWindow) -> Bool {
+        guard window.windowNumber > 0 else { return false }
+        guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(window.windowNumber)) as? [[String: Any]],
+              let first = info.first else { return false }
+        if let n = first[kCGWindowIsOnscreen as String] as? NSNumber {
+            return n.boolValue
+        }
+        return false
     }
 
     func orderOut(_ window: NSWindow) {
@@ -264,6 +290,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         panel = IslandPanel(contentRect: NSRect(origin: .zero, size: Self.canvasSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
         // 高於系統選單列（statusWindow = 25）一層，讓膠囊可穩固嵌在最頂端中央。
         panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
@@ -741,6 +768,10 @@ final class Controller: NSObject, NSApplicationDelegate {
                 if let np = nowPlaying, np.isPlaying {
                     nowPlayingMonitor?.refresh()
                 }
+            }
+            if !hiddenByUser && !hiddenForFaceEnrollment && fixedSpace?.isWindowOnscreen(panel) == false {
+                fixedSpace?.pinToLockScreen(panel)
+                CATransaction.flush()
             }
             return
         }
@@ -1613,6 +1644,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             appliedSurfaceMode = nil
             fixedSpace?.orderOut(panel)
             if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
+            recordSurfaceDiagnostics(state: state)
             return
         }
 
@@ -1631,6 +1663,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
             }
             render(animate: prevMode != .hidden)
+            recordSurfaceDiagnostics(state: state)
             return
         }
 
@@ -1647,6 +1680,33 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
         }
         render(animate: prevMode == .lockScreen)
+        recordSurfaceDiagnostics(state: state)
+    }
+
+    // 寫入非敏感顯示狀態診斷檔（僅含工作階段旗標與視窗上架狀態），供除錯核對鎖定畫面呈現。
+    private func recordSurfaceDiagnostics(state: LockScreenSessionState) {
+        let modeName: String
+        switch surfaceMode {
+        case .desktop: modeName = "desktop"
+        case .lockScreen: modeName = "lockScreen"
+        case .hidden: modeName = "hidden"
+        }
+        let payload: [String: Any] = [
+            "surfaceMode": modeName,
+            "isScreenLocked": state.isScreenLocked,
+            "isScreenSaverActive": state.isScreenSaverActive,
+            "isLockUIShowing": lockScreenMonitor.lastLockUIShowing,
+            "isSleeping": state.isSleeping,
+            "isConsoleActive": state.isConsoleActive,
+            "windowNumber": panel.windowNumber,
+            "nsVisible": panel.isVisible,
+            "onscreen": fixedSpace?.isWindowOnscreen(panel) ?? false,
+            "timestamp": Date().timeIntervalSince1970
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) else { return }
+        let dir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/LegacyIsland", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: dir.appendingPathComponent("surface-state.json"), options: .atomic)
     }
     private func displayID(_ screen: NSScreen) -> UInt32? {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
@@ -1733,11 +1793,23 @@ final class Controller: NSObject, NSApplicationDelegate {
             )
             panel.layoutIfNeeded()
             panel.displayIfNeeded()
-            if appliedSurfaceMode != .lockScreen || !panel.isVisible {
+            let needPin = (appliedSurfaceMode != .lockScreen) || !panel.isVisible || (fixedSpace?.isWindowOnscreen(panel) == false)
+            if needPin {
                 fixedSpace?.pinToLockScreen(panel)
                 appliedSurfaceMode = .lockScreen
             }
             CATransaction.flush()
+            // SwiftUI 在下一輪 RunLoop 才會提交 @Published 視圖更新；補做一次強制繪製與上架確認。
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.surfaceMode == .lockScreen, !self.hiddenByUser, !self.hiddenForFaceEnrollment else { return }
+                self.panel.layoutIfNeeded()
+                self.panel.displayIfNeeded()
+                if self.fixedSpace?.isWindowOnscreen(self.panel) == false {
+                    self.fixedSpace?.pinToLockScreen(self.panel)
+                }
+                CATransaction.flush()
+                self.recordSurfaceDiagnostics(state: self.lockScreenMonitor.state)
+            }
             return
         }
 
