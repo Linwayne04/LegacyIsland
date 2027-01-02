@@ -58,6 +58,7 @@ final class IslandViewModel: ObservableObject {
     @Published var topPadding: CGFloat = 2
     @Published var useFixedCanvas: Bool = true
     @Published var isVisible: Bool = true
+    @Published var isLockScreen: Bool = false
 
     var onToggle: () -> Void = {}
     var onPrevious: () -> Void = {}
@@ -256,6 +257,172 @@ struct PrivacyDotsView: View {
                 value: pulse
             )
             .onAppear { if !reduce { pulse = true } }
+        }
+    }
+}
+
+// 鎖定畫面專屬靈動島膠囊：精簡橫向貼頂配置，顯示鎖頭、RecognizeMe 人臉辨識狀態／動效、計時器或音樂波形，絕不遮擋密碼輸入欄。
+private struct LockScreenCapsuleView: View {
+    let faceEvent: FaceEvent?
+    let timerState: IslandTimer?
+    let timerText: String
+    let nowPlaying: NowPlayingState?
+    let privacy: PrivacyState
+    let isScreenRecording: Bool
+
+    @State private var spin = false
+    @State private var checkScale: CGFloat = 0.5
+    @State private var shakeOffset: CGFloat = 0
+
+    private var activeFace: FaceEvent? {
+        guard let f = faceEvent, f.phase != .stopped else { return nil }
+        return f
+    }
+
+    private var isVerified: Bool {
+        activeFace?.phase == .candidate
+    }
+
+    private var isRejected: Bool {
+        guard let p = activeFace?.phase else { return false }
+        return p == .rejected || p == .timeout || p == .error
+    }
+
+    private var faceAccent: Color {
+        guard let p = activeFace?.phase else { return .white.opacity(0.75) }
+        switch p {
+        case .preparing, .scanning: return .cyan
+        case .enrolling: return Color(red: 0.28, green: 0.86, blue: 0.68)
+        case .candidate: return .green
+        case .rejected, .timeout, .error: return .red
+        case .stopped: return .white
+        }
+    }
+
+    private var faceStatusLabel: String {
+        guard let p = activeFace?.phase else { return "" }
+        switch p {
+        case .preparing: return "準備中"
+        case .scanning: return "人臉辨識"
+        case .enrolling: return "註冊中"
+        case .candidate: return "已驗證"
+        case .rejected: return "未通過"
+        case .timeout: return "逾時"
+        case .error: return "異常"
+        case .stopped: return ""
+        }
+    }
+
+    var body: some View {
+        let reduce = IslandMotion.reduceMotion
+        HStack(spacing: 8) {
+            Image(systemName: isVerified ? "lock.open.fill" : "lock.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(isVerified ? .green : .white)
+                .scaleEffect(isVerified ? checkScale : 1.0)
+                .frame(width: 14, alignment: .center)
+
+            Spacer(minLength: 4)
+
+            if let face = activeFace {
+                HStack(spacing: 6) {
+                    Text(faceStatusLabel)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(faceAccent)
+                        .lineLimit(1)
+
+                    ZStack {
+                        if face.phase == .preparing || face.phase == .scanning {
+                            Circle()
+                                .stroke(faceAccent.opacity(0.25), lineWidth: 1.8)
+                                .frame(width: 18, height: 18)
+                            Circle()
+                                .trim(from: 0.05, to: 0.40)
+                                .stroke(faceAccent, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                                .frame(width: 18, height: 18)
+                                .rotationEffect(.degrees(spin && !reduce ? 360 : 0))
+                                .animation(
+                                    reduce ? nil : Animation.linear(duration: 0.95).repeatForever(autoreverses: false),
+                                    value: spin
+                                )
+                            Image(systemName: "faceid")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(faceAccent)
+                        } else if face.phase == .candidate {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.green)
+                                .scaleEffect(checkScale)
+                        } else {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.red)
+                        }
+                    }
+                }
+                .offset(x: shakeOffset)
+            } else if let timer = timerState {
+                HStack(spacing: 5) {
+                    Image(systemName: timer.isPaused ? "pause.fill" : "timer")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.orange)
+                    Text(timerText)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundColor(.orange)
+                        .lineLimit(1)
+                }
+            } else if let np = nowPlaying {
+                HStack(spacing: 6) {
+                    WaveformView(active: np.isPlaying, tint: .white)
+                    if let data = np.artworkData, let img = NSImage(data: data) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    } else {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.85))
+                    }
+                }
+            } else {
+                HStack(spacing: 5) {
+                    PrivacyDotsView(privacy: privacy, isScreenRecording: isScreenRecording)
+                    Image(systemName: "faceid")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(.white.opacity(0.72))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { triggerLockFaceAnimation() }
+        .onChange(of: activeFace?.phase) { _ in triggerLockFaceAnimation() }
+    }
+
+    private func triggerLockFaceAnimation() {
+        let reduce = IslandMotion.reduceMotion
+        let p = activeFace?.phase
+        spin = (p == .preparing || p == .scanning) && !reduce
+        if p == .candidate {
+            checkScale = reduce ? 1.0 : 0.45
+            withAnimation(IslandMotion.micro) { checkScale = 1.0 }
+        } else {
+            checkScale = 1.0
+        }
+        if !reduce && (p == .rejected || p == .timeout || p == .error) {
+            withAnimation(.easeInOut(duration: 0.06)) { shakeOffset = -6 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) {
+                withAnimation(.easeInOut(duration: 0.06)) { shakeOffset = 6 }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                withAnimation(.easeInOut(duration: 0.06)) { shakeOffset = -3.5 }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) {
+                withAnimation(IslandMotion.micro) { shakeOffset = 0 }
+            }
+        } else {
+            shakeOffset = 0
         }
     }
 }
@@ -1768,7 +1935,18 @@ struct IslandView: View {
 
     @ViewBuilder
     private var mainStackContent: some View {
-        if let face = model.faceEvent, face.phase != .stopped {
+        if model.isLockScreen {
+            LockScreenCapsuleView(
+                faceEvent: model.faceEvent,
+                timerState: model.timerState,
+                timerText: model.timerText,
+                nowPlaying: model.nowPlaying,
+                privacy: model.privacy,
+                isScreenRecording: model.isScreenRecording
+            )
+            .id("lockscreen-\(model.faceEvent?.phase.rawValue ?? "idle")")
+            .transition(.liveActivityMorph)
+        } else if let face = model.faceEvent, face.phase != .stopped {
             FaceIDWidgetView(
                 event: face,
                 expanded: model.expanded,

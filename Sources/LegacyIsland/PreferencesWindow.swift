@@ -104,6 +104,7 @@ private struct PreferencesView: View {
                     Toggle("展開時點擊外部自動收合", isOn: $settings.clickOutsideToCollapse)
                     Toggle("滑鼠懸停膠囊預覽展開（Hover-to-Peek）", isOn: $settings.hoverToPeek)
                     Toggle("全螢幕影片／App 隱藏選單列時自動隱藏閒置膠囊", isOn: $settings.hideIdleInFullScreen)
+                    Toggle("鎖定畫面顯示靈動島（螢幕保護程式時自動隱藏）", isOn: $settings.showOnLockScreen)
                 }
                 Divider()
                 Group {

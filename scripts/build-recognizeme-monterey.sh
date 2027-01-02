@@ -497,6 +497,243 @@ for dp, _, fns in os.walk(app_root):
         if fn in ("ArcFaceCoreMLProvider.swift", "AntiSpoofCoreMLProvider.swift"):
             s = s.replace('metadata["legacyisland.research_only"] != nil', 'false /* Monterey v2 verified port */')
 
+        # CRITICAL FIX #4 (macOS 12 Monterey Lock Screen CGS Space Ordering):
+        # 在 macOS 12 Monterey 下，僅呼叫 NSPanel.orderFrontRegardless() + CGSAddWindowsToSpaces
+        # 會讓 WindowServer 將視窗維持在 onscreen=0（完全不合成於鎖定畫面），且鎖定時 NSWindow.isVisible
+        # 可能回報 false 導致 RecognizeMe 以 island_presentation_failed 立即 fail-closed。
+        # 補上 SLSSpaceAddWindowsAndRemoveFromSpaces + CGSSetWindowLevel + CGSOrderWindow(cid, wid, 1, 0)
+        # 強制 WindowServer 在 Space 401 上合成視窗；隱藏時呼叫 CGSOrderWindow(..., 0, 0) 立即離屏。
+        if fn == "SkyLightSpaceBridge.swift":
+            old_types = '''    private typealias CGSRemoveWindowsFromSpacesFn = @convention(c) (UInt32, CFArray, CFArray) -> Void
+    private typealias CGSCopySpacesFn = @convention(c) (UInt32, Int32) -> Unmanaged<CFArray>?'''
+            new_types = '''    private typealias CGSRemoveWindowsFromSpacesFn = @convention(c) (UInt32, CFArray, CFArray) -> Void
+    private typealias CGSCopySpacesFn = @convention(c) (UInt32, Int32) -> Unmanaged<CFArray>?
+    private typealias SLSSpaceAddWindowsAndRemoveFromSpacesFn = @convention(c) (UInt32, UInt64, CFArray, Int32) -> Int32
+    private typealias CGSOrderWindowFn = @convention(c) (UInt32, Int32, Int32, Int32) -> Int32
+    private typealias CGSSetWindowLevelFn = @convention(c) (UInt32, Int32, Int32) -> Int32'''
+            assert old_types in s, "SkyLightSpaceBridge types anchor missing"
+            s = s.replace(old_types, new_types, 1)
+
+            old_fields = '''    private let fnRemoveWindowsFromSpaces: CGSRemoveWindowsFromSpacesFn?
+    private let fnCopySpaces: CGSCopySpacesFn?'''
+            new_fields = '''    private let fnRemoveWindowsFromSpaces: CGSRemoveWindowsFromSpacesFn?
+    private let fnCopySpaces: CGSCopySpacesFn?
+    private let fnSpaceAddAndRemove: SLSSpaceAddWindowsAndRemoveFromSpacesFn?
+    private let fnOrderWindow: CGSOrderWindowFn?
+    private let fnSetWindowLevel: CGSSetWindowLevelFn?'''
+            assert old_fields in s, "SkyLightSpaceBridge fields anchor missing"
+            s = s.replace(old_fields, new_fields, 1)
+
+            old_load = '''        let remWin = load("CGSRemoveWindowsFromSpaces", as: CGSRemoveWindowsFromSpacesFn.self)
+        let copySpaces = load("CGSCopySpaces", as: CGSCopySpacesFn.self)'''
+            new_load = '''        let remWin = load("CGSRemoveWindowsFromSpaces", as: CGSRemoveWindowsFromSpacesFn.self)
+        let copySpaces = load("CGSCopySpaces", as: CGSCopySpacesFn.self)
+        let spaceAddAndRemove = load("SLSSpaceAddWindowsAndRemoveFromSpaces", as: SLSSpaceAddWindowsAndRemoveFromSpacesFn.self)
+        let orderWin = load("CGSOrderWindow", as: CGSOrderWindowFn.self)
+        let setWinLevel = load("CGSSetWindowLevel", as: CGSSetWindowLevelFn.self)'''
+            assert old_load in s, "SkyLightSpaceBridge load anchor missing"
+            s = s.replace(old_load, new_load, 1)
+
+            old_assign = '''        self.fnRemoveWindowsFromSpaces = remWin
+        self.fnCopySpaces = copySpaces'''
+            new_assign = '''        self.fnRemoveWindowsFromSpaces = remWin
+        self.fnCopySpaces = copySpaces
+        self.fnSpaceAddAndRemove = spaceAddAndRemove
+        self.fnOrderWindow = orderWin
+        self.fnSetWindowLevel = setWinLevel'''
+            assert old_assign in s, "SkyLightSpaceBridge assign anchor missing"
+            s = s.replace(old_assign, new_assign, 1)
+
+            old_attach = '''        fnRemoveWindowsFromSpaces(cid, winArr, spaceArr)
+        fnAddWindowsToSpaces(cid, winArr, spaceArr)
+    }'''
+            new_attach = '''        if let fnSpaceAddAndRemove {
+            _ = fnSpaceAddAndRemove(cid, spaceID, winArr, 7)
+        } else {
+            fnRemoveWindowsFromSpaces(cid, winArr, spaceArr)
+            fnAddWindowsToSpaces(cid, winArr, spaceArr)
+        }
+    }
+
+    /// Forces WindowServer on macOS 12 Monterey to composite a window on its assigned lock-screen Space.
+    @discardableResult
+    func orderWindowAbove(_ windowNumber: Int, level: Int32? = nil) -> Bool {
+        guard windowNumber > 0, let cid = mainConnectionID() else { return false }
+        let wid = Int32(windowNumber)
+        if let level, let fnSetWindowLevel {
+            _ = fnSetWindowLevel(cid, wid, level)
+        }
+        guard let fnOrderWindow else { return false }
+        return fnOrderWindow(cid, wid, 1, 0) == 0
+    }
+
+    /// Immediately removes a window from WindowServer compositing on macOS 12 Monterey.
+    func orderWindowOut(_ windowNumber: Int) {
+        guard windowNumber > 0, let cid = mainConnectionID(), let fnOrderWindow else { return }
+        _ = fnOrderWindow(cid, Int32(windowNumber), 0, 0)
+    }'''
+            assert old_attach in s, "SkyLightSpaceBridge attach anchor missing"
+            s = s.replace(old_attach, new_attach, 1)
+
+        if fn == "LockScreenIslandPanelController.swift":
+            old_vis = '''    private(set) var isPrewarmed: Bool = false
+
+    var onScreenMetricsChanged: ((LockScreenIslandMetrics) -> Void)?
+
+    var isVisible: Bool {
+        (primaryPanel?.isVisible ?? false) || (companionPanel?.isVisible ?? false)
+    }'''
+            new_vis = '''    private(set) var isPrewarmed: Bool = false
+    /// macOS 12 Monterey 下鎖定畫面期間 AppKit 的 NSWindow.isVisible 可能滯後；追蹤 CGSOrderWindow 實際上架狀態。
+    private var isOrderedOnLockSpace: Bool = false
+
+    var onScreenMetricsChanged: ((LockScreenIslandMetrics) -> Void)?
+
+    var isVisible: Bool {
+        isOrderedOnLockSpace || (primaryPanel?.isVisible ?? false) || (companionPanel?.isVisible ?? false)
+    }
+
+    /// 若 LegacyIsland 正在執行並於鎖定畫面呈現統一靈動島，隱藏 RecognizeMe 自身重複的黑色膠囊以避免雙膠囊重疊；
+    /// 攝影機、辨識管線與安全解鎖流程仍完整運作並透過 LegacyIslandBridge 即時同步狀態。
+    private static func isLegacyIslandHostingLockScreen() -> Bool {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "local.legacyisland.app")
+            .contains { !$0.isTerminated }
+    }'''
+            assert old_vis in s, "LockScreenIslandPanelController isVisible anchor missing"
+            s = s.replace(old_vis, new_vis, 1)
+
+            old_reveal = '''        primary.alphaValue = 1.0
+        companion.alphaValue = 1.0
+        primary.invalidateShadow()
+        CATransaction.commit()
+        CATransaction.flush()
+
+        return diagnostics()'''
+            new_reveal = '''        let hostUnifiedInLegacyIsland = Self.isLegacyIslandHostingLockScreen()
+        primary.alphaValue = hostUnifiedInLegacyIsland ? 0.0 : 1.0
+        companion.alphaValue = hostUnifiedInLegacyIsland ? 0.0 : 1.0
+        primary.invalidateShadow()
+        CATransaction.commit()
+        CATransaction.flush()
+
+        if attachToCGSSpace {
+            let pOK = SkyLightSpaceBridge.shared.orderWindowAbove(primary.windowNumber, level: Int32(Self.shieldingLevel))
+            let cOK = SkyLightSpaceBridge.shared.orderWindowAbove(companion.windowNumber, level: Int32(Self.companionShieldingLevel))
+            isOrderedOnLockSpace = pOK || cOK || primary.isVisible || companion.isVisible
+        } else {
+            isOrderedOnLockSpace = primary.isVisible || companion.isVisible
+        }
+
+        return diagnostics()'''
+            assert old_reveal in s, "LockScreenIslandPanelController show reveal anchor missing"
+            s = s.replace(old_reveal, new_reveal, 1)
+
+            old_hide = '''    func hideImmediately() {
+        if let primary = primaryPanel, let companion = companionPanel {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            companion.alphaValue = 0.0
+            primary.alphaValue = 0.0
+            if attachToCGSSpace {
+                spaceManager.detach(windows: [primary, companion])
+            }
+            companion.orderOut(nil)
+            primary.orderOut(nil)
+            CATransaction.commit()
+            CATransaction.flush()
+        }
+        isUsingExpandedFrame = false
+    }'''
+            new_hide = '''    func hideImmediately() {
+        isOrderedOnLockSpace = false
+        if let primary = primaryPanel, let companion = companionPanel {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            companion.alphaValue = 0.0
+            primary.alphaValue = 0.0
+            SkyLightSpaceBridge.shared.orderWindowOut(companion.windowNumber)
+            SkyLightSpaceBridge.shared.orderWindowOut(primary.windowNumber)
+            if attachToCGSSpace {
+                spaceManager.detach(windows: [primary, companion])
+            }
+            companion.orderOut(nil)
+            primary.orderOut(nil)
+            CATransaction.commit()
+            CATransaction.flush()
+        }
+        isUsingExpandedFrame = false
+    }'''
+            assert old_hide in s, "LockScreenIslandPanelController hideImmediately anchor missing"
+            s = s.replace(old_hide, new_hide, 1)
+
+        # CRITICAL FIX #5 (LockScreenUnlockAgent 橋接狀態同步與螢幕保護程式處理):
+        # 1. 驗證通過（.injectingPassword / .unlockedRetracting）時發送 .candidate 給 LegacyIsland 顯示綠勾動效。
+        # 2. 螢幕保護程式啟動時隱藏鎖定膠囊並暫停攝影機；結束回到鎖定畫面時立刻以 wakePassthrough 恢復人臉辨識。
+        # 3. 紀錄詳細診斷資訊以便排查異常。
+        if fn == "LockScreenUnlockAgent.swift":
+            old_bridge = '''            switch phase {
+            case .observingUnlockGate: LegacyIslandBridge.publish(.preparing)
+            case .authenticating: LegacyIslandBridge.publish(.scanning)
+            case .preflightRejected, .failureShakingAndCarousel: LegacyIslandBridge.publish(.rejected)
+            case .stopped, .standbyUnlocked, .injectingPassword, .unlockedRetracting, .yieldedToPasscode:
+                LegacyIslandBridge.publish(.stopped)
+            }'''
+            new_bridge = '''            switch phase {
+            case .observingUnlockGate: LegacyIslandBridge.publish(.preparing)
+            case .authenticating: LegacyIslandBridge.publish(.scanning)
+            case .injectingPassword, .unlockedRetracting: LegacyIslandBridge.publish(.candidate, progress: 1.0)
+            case .preflightRejected, .failureShakingAndCarousel: LegacyIslandBridge.publish(.rejected)
+            case .stopped, .standbyUnlocked, .yieldedToPasscode:
+                LegacyIslandBridge.publish(.stopped)
+            }'''
+            assert old_bridge in s, "LockScreenUnlockAgent bridge publish anchor missing"
+            s = s.replace(old_bridge, new_bridge, 1)
+
+            old_saver_init = '''            previousLockPresented = true
+            pausedForScreenSaver = false
+
+            let now = CACurrentMediaTime()'''
+            new_saver_init = '''            if snapshot.isScreenSaverActive {
+                previousLockPresented = true
+                pausedForScreenSaver = true
+                islandController.hideSilently()
+                recordEvent(
+                    event: "lock_detected_during_screensaver",
+                    detail: "deferred_until_screensaver_stops(locked=\\(snapshot.isSessionLocked),ui=\\(snapshot.isLockUIShown))"
+                )
+                return
+            }
+
+            previousLockPresented = true
+            pausedForScreenSaver = false
+
+            let now = CACurrentMediaTime()'''
+            assert old_saver_init in s, "LockScreenUnlockAgent saver init anchor missing"
+            s = s.replace(old_saver_init, new_saver_init, 1)
+
+            old_saver_pause = '''        } else if shouldPresent && snapshot.isScreenSaverActive && (cameraFeed.isRunning || isScanningActive || isObservingUnlockGate) {
+            // If screensaver takes over while observing or scanning, pause camera until screensaver ends / wakes
+            // while keeping the Notch lock visible.
+            pausedForScreenSaver = true
+            cancelActiveLockCycle(dismissIsland: false)
+            if islandController.isVisibleOnLockScreen && islandController.state != .yielded {
+                islandController.transition(to: .idle)
+            }
+            recordEvent(event: "screensaver_paused_camera", detail: "screensaver_active")'''
+            new_saver_pause = '''        } else if shouldPresent && snapshot.isScreenSaverActive && !pausedForScreenSaver {
+            // 螢幕保護程式期間不顯示鎖定膠囊且暫停攝影機；待結束回到鎖定畫面立即恢復辨識。
+            pausedForScreenSaver = true
+            cancelActiveLockCycle(dismissIsland: false)
+            islandController.hideSilently()
+            recordEvent(event: "screensaver_paused_camera", detail: "screensaver_active_hidden")'''
+            assert old_saver_pause in s, "LockScreenUnlockAgent saver pause anchor missing"
+            s = s.replace(old_saver_pause, new_saver_pause, 1)
+
+            old_fail_detail = '''                    detail: "CGS space/panel presentation or notch geometry validation failed -> fail-closed"'''
+            new_fail_detail = '''                    detail: "CGS space/panel presentation failed (presented=\\(presented) visible=\\(self.islandController.isVisibleOnLockScreen) panelVis=\\(self.islandController.panelController.isVisible) state=\\(self.islandController.state.rawValue) space=\\(self.islandController.spaceManager.activeSpaceID.map(String.init) ?? "nil"))"'''
+            assert old_fail_detail in s, "LockScreenUnlockAgent fail detail anchor missing"
+            s = s.replace(old_fail_detail, new_fail_detail, 1)
+
         if s != orig:
             with open(p, "w", encoding="utf-8") as f:
                 f.write(s)
@@ -851,9 +1088,9 @@ cat > "$OUT_APP/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.9.1-monterey</string>
+  <string>0.9.2-monterey</string>
   <key>CFBundleVersion</key>
-  <string>91</string>
+  <string>92</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>LSUIElement</key>
@@ -893,9 +1130,9 @@ cat > "$OUT_PANE/Contents/Info.plist" <<'EOF'
   <key>CFBundlePackageType</key>
   <string>BNDL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.9.1-monterey</string>
+  <string>0.9.2-monterey</string>
   <key>CFBundleVersion</key>
-  <string>91</string>
+  <string>92</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSPrefPaneAllowsXAppleSystemPreferencesURLScheme</key>
@@ -932,10 +1169,11 @@ if [ -n "$INSTALL_PANE" ]; then
   chown -R "$CONSOLE_USER:staff" "$INSTALL_PANE" 2>/dev/null || true
 fi
 
-echo "==> Verifying binaries & --status"
+echo "==> Verifying binaries & signatures"
 file "$OUT_APP/Contents/MacOS/RecognizeMe"
 file "$OUT_PANE/Contents/MacOS/RecognizeMeSettings"
-"$OUT_APP/Contents/MacOS/RecognizeMe" --status || true
+codesign --verify --deep --strict "$OUT_APP"
+codesign --verify --deep --strict "$OUT_PANE"
 echo "Built & installed:"
 echo "  App:  $INSTALL_APP"
 echo "  Pane: $INSTALL_PANE"

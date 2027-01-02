@@ -14,33 +14,120 @@ final class IslandPanel: NSPanel {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
-// 進入全螢幕時，系統會讓所有一般視窗跟著 Space 平移，公開的 collectionBehavior 與視窗層級都無法避免。
-// 將面板放進本程序自建的獨立 Space 可固定在螢幕位置。此為 SkyLight 私有介面，不需關閉 SIP；
-// 任何符號不存在時不做任何事，退回一般視窗行為。Space 隨本程序的連線結束而由系統回收。
+// 管理兩個 SkyLight 獨立 Space（不需關閉 SIP）：
+//   1. desktopSpace（level = 0）：一般桌面與全螢幕 App，避免全螢幕切換時膠囊跟著 Space 滑走。
+//   2. lockSpace（level = 401）：鎖定畫面專用 Space，高於 loginwindow（300）與鎖定通知中心（400）；
+//      在 macOS 12 Monterey 須搭配 CGSSetWindowLevel + CGSOrderWindow(cid, wid, 1, 0) 強制合成上架。
 final class FixedSpace {
     private typealias Connection = @convention(c) () -> Int32
     private typealias Create = @convention(c) (Int32, Int32, Int32) -> UInt64
     private typealias SetLevel = @convention(c) (Int32, UInt64, Int32) -> Int32
     private typealias Show = @convention(c) (Int32, CFArray) -> Int32
+    private typealias Hide = @convention(c) (Int32, CFArray) -> Int32
+    private typealias Destroy = @convention(c) (Int32, UInt64) -> Int32
     private typealias AddWindows = @convention(c) (Int32, UInt64, CFArray, Int32) -> Int32
+    private typealias OrderWindow = @convention(c) (Int32, Int32, Int32, Int32) -> Int32
+    private typealias SetWindowLevel = @convention(c) (Int32, Int32, Int32) -> Int32
+
     private let connection: Int32
-    private let space: UInt64
+    private var desktopSpace: UInt64
+    private var lockSpace: UInt64
+    private let createSpace: Create
+    private let setSpaceLevel: SetLevel
+    private let showSpaces: Show
+    private let hideSpaces: Hide?
+    private let destroySpace: Destroy?
     private let addWindows: AddWindows
+    private let orderWindow: OrderWindow?
+    private let setWindowLevel: SetWindowLevel?
+
     init?() {
         guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
               let main = dlsym(handle, "SLSMainConnectionID"), let create = dlsym(handle, "SLSSpaceCreate"),
               let level = dlsym(handle, "SLSSpaceSetAbsoluteLevel"), let show = dlsym(handle, "SLSShowSpaces"),
               let add = dlsym(handle, "SLSSpaceAddWindowsAndRemoveFromSpaces") else { return nil }
         connection = unsafeBitCast(main, to: Connection.self)()
-        space = unsafeBitCast(create, to: Create.self)(connection, 1, 0)
-        guard space != 0 else { return nil }
+        createSpace = unsafeBitCast(create, to: Create.self)
+        setSpaceLevel = unsafeBitCast(level, to: SetLevel.self)
+        showSpaces = unsafeBitCast(show, to: Show.self)
+        hideSpaces = dlsym(handle, "SLSHideSpaces").map { unsafeBitCast($0, to: Hide.self) }
+        destroySpace = dlsym(handle, "SLSSpaceDestroy").map { unsafeBitCast($0, to: Destroy.self) }
         addWindows = unsafeBitCast(add, to: AddWindows.self)
-        _ = unsafeBitCast(level, to: SetLevel.self)(connection, space, 0)
-        _ = unsafeBitCast(show, to: Show.self)(connection, [NSNumber(value: space)] as CFArray)
+        orderWindow = dlsym(handle, "CGSOrderWindow").map { unsafeBitCast($0, to: OrderWindow.self) }
+        setWindowLevel = dlsym(handle, "CGSSetWindowLevel").map { unsafeBitCast($0, to: SetWindowLevel.self) }
+
+        desktopSpace = createSpace(connection, 1, 0)
+        guard desktopSpace != 0 else { return nil }
+        _ = setSpaceLevel(connection, desktopSpace, 0)
+        _ = showSpaces(connection, [NSNumber(value: desktopSpace)] as CFArray)
+
+        // 預先建立鎖定畫面專用 Space（level = 401，高於 loginwindow 300 與鎖定通知中心 400）。
+        let createdLock = createSpace(connection, 1, 0)
+        if createdLock != 0 {
+            _ = setSpaceLevel(connection, createdLock, 401)
+            _ = showSpaces(connection, [NSNumber(value: createdLock)] as CFArray)
+            lockSpace = createdLock
+        } else {
+            lockSpace = 0
+        }
     }
+
+    deinit {
+        teardown()
+    }
+
     func pin(_ window: NSWindow) {
+        pinToDesktop(window)
+    }
+
+    func pinToDesktop(_ window: NSWindow) {
         guard window.windowNumber > 0 else { return }
-        _ = addWindows(connection, space, [NSNumber(value: window.windowNumber)] as CFArray, 7)
+        let desktopLevel = Int32(CGWindowLevelForKey(.statusWindow)) + 1
+        window.level = NSWindow.Level(rawValue: Int(desktopLevel))
+        let wid = Int32(window.windowNumber)
+        if desktopSpace != 0 {
+            _ = addWindows(connection, desktopSpace, [NSNumber(value: window.windowNumber)] as CFArray, 7)
+        }
+        _ = setWindowLevel?(connection, wid, desktopLevel)
+        window.orderFrontRegardless()
+        _ = orderWindow?(connection, wid, 1, 0)
+    }
+
+    func pinToLockScreen(_ window: NSWindow) {
+        guard window.windowNumber > 0 else { return }
+        if lockSpace == 0 {
+            let created = createSpace(connection, 1, 0)
+            if created != 0 {
+                _ = setSpaceLevel(connection, created, 401)
+                _ = showSpaces(connection, [NSNumber(value: created)] as CFArray)
+                lockSpace = created
+            }
+        }
+        let shieldLevel = CGShieldingWindowLevel() + 2
+        window.level = NSWindow.Level(rawValue: Int(shieldLevel))
+        let wid = Int32(window.windowNumber)
+        if lockSpace != 0 {
+            _ = addWindows(connection, lockSpace, [NSNumber(value: window.windowNumber)] as CFArray, 7)
+        }
+        window.orderFrontRegardless()
+        _ = setWindowLevel?(connection, wid, shieldLevel)
+        _ = orderWindow?(connection, wid, 1, 0)
+    }
+
+    func orderOut(_ window: NSWindow) {
+        if window.windowNumber > 0 {
+            _ = orderWindow?(connection, Int32(window.windowNumber), 0, 0)
+        }
+        window.orderOut(nil)
+    }
+
+    func teardown() {
+        for sid in [lockSpace, desktopSpace] where sid != 0 {
+            _ = hideSpaces?(connection, [NSNumber(value: sid)] as CFArray)
+            _ = destroySpace?(connection, sid)
+        }
+        lockSpace = 0
+        desktopSpace = 0
     }
 }
 
@@ -153,12 +240,13 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var hoverWorkItem: DispatchWorkItem?
     private var expandedByHover = false
     private let fixedSpace = FixedSpace()
+    private let lockScreenMonitor = LockScreenMonitor()
+    private var surfaceMode: IslandDisplaySurfaceMode = .desktop
+    private var appliedSurfaceMode: IslandDisplaySurfaceMode? = nil
     private var timer: Timer?
     private var battery: BatteryState?
     private var lastBatteryPoll: TimeInterval = 0
-    private var sessionActive = true
-    private var sleeping = false
-    private var foregroundSession = true
+    private var sessionActive: Bool { surfaceMode == .desktop }
     private var hiddenByUser = false
     private var lastLeftMenuMaxX: CGFloat?
     private var lastDisplayID: UInt32?
@@ -288,6 +376,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.hotkeyManager?.setEnabled(self.settings.enableGlobalHotkeys)
             self.syncOutsideClickMonitor()
             self.syncMenuCheckmarks()
+            self.applySessionState(self.lockScreenMonitor.state)
             self.render(animate: true)
         }
         hotkeyManager = GlobalHotkeyManager { [weak self] shortcut in
@@ -340,13 +429,15 @@ final class Controller: NSObject, NSApplicationDelegate {
         dnc.addObserver(self, selector: #selector(focusDistributedChanged(_:)), name: Notification.Name("_NSDoNotDisturbDisabledNotification"), object: nil, suspensionBehavior: .drop)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged(_:)), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         let workspace = NSWorkspace.shared.notificationCenter
-        workspace.addObserver(self, selector: #selector(suspend(_:)), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
-        workspace.addObserver(self, selector: #selector(resume(_:)), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
-        workspace.addObserver(self, selector: #selector(suspend(_:)), name: NSWorkspace.willSleepNotification, object: nil)
-        workspace.addObserver(self, selector: #selector(resume(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         workspace.addObserver(self, selector: #selector(frontAppChanged(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(volumeMounted(_:)), name: NSWorkspace.didMountNotification, object: nil)
         workspace.addObserver(self, selector: #selector(volumeUnmounted(_:)), name: NSWorkspace.didUnmountNotification, object: nil)
+
+        lockScreenMonitor.onChange = { [weak self] state in
+            self?.applySessionState(state)
+        }
+        lockScreenMonitor.start()
+        surfaceMode = LockScreenDisplayPolicy.resolve(state: lockScreenMonitor.state, showOnLockScreen: settings.showOnLockScreen)
         if let b = BatteryState.read() {
             battery = b
             _ = batteryTracker.update(percent: b.percent, ac: b.ac)
@@ -401,6 +492,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.viewModel.topPadding = topPadding
             self.viewModel.useFixedCanvas = useFixedCanvas
             self.viewModel.isVisible = visible
+            self.viewModel.isLockScreen = (self.surfaceMode == .lockScreen)
         }
         if animate, let anim = IslandMotion.morph {
             withAnimation(anim, apply)
@@ -517,7 +609,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         submit(Activity(id: "external:" + a.id, kind: a.kind, title: "外部 · " + String(a.title.prefix(74)), detail: "外部事件 · " + String(a.detail.prefix(110)), progress: a.progress, ttl: a.ttl))
     }
     @objc private func receiveFace(_ note: Notification) {
-        guard sessionActive, let payload = note.userInfo?["json"] as? String,
+        guard surfaceMode != .hidden, let payload = note.userInfo?["json"] as? String,
               payload.utf8.count <= 512,
               let event = try? JSONDecoder().decode(FaceEvent.self, from: Data(payload.utf8)), event.isValid else { return }
         handleFaceEvent(event)
@@ -547,9 +639,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         hiddenForFaceEnrollment = false
         activeFaceEvent = event
-        let ttl: TimeInterval = (event.phase == .candidate || event.phase == .rejected || event.phase == .timeout || event.phase == .error) ? 2.4 : 6.0
+        let ttl: TimeInterval = (event.phase == .candidate || event.phase == .rejected || event.phase == .timeout || event.phase == .error) ? 2.4 : 12.0
         activeFaceExpiry = now + ttl
-        if !expanded {
+        // 鎖定畫面維持精簡橫向人臉辨識膠囊，避免遮擋時鐘與密碼欄；一般桌面（如預覽動效）則展開成 iPhone Face ID 卡片。
+        if surfaceMode == .desktop && !expanded {
             expanded = true
             autoExpandedForFace = true
         }
@@ -615,6 +708,42 @@ final class Controller: NSObject, NSApplicationDelegate {
         if displayed != next { displayed = next; render(animate: true) }
     }
     private func tick() {
+        lockScreenMonitor.recalibrate()
+        if surfaceMode == .hidden { return }
+        if surfaceMode == .lockScreen {
+            if (activeFaceEvent != nil || hiddenForFaceEnrollment) && now >= activeFaceExpiry {
+                activeFaceEvent = nil
+                activeFaceExpiry = 0
+                hiddenForFaceEnrollment = false
+                render(animate: true)
+            }
+            if let t = activeTimer {
+                if t.isFinished(now: now) {
+                    activeTimer = nil
+                    lastTimerText = ""
+                    playTimerAlarm()
+                    render(animate: true)
+                } else {
+                    let text = t.formattedRemaining(now: now)
+                    if text != lastTimerText {
+                        lastTimerText = text
+                        render(animate: false)
+                    }
+                }
+            }
+            let nextPrivacy = privacyMonitor.read()
+            if nextPrivacy != privacy {
+                privacy = nextPrivacy
+                render(animate: false)
+            }
+            if now - lastMediaPoll >= 2 {
+                lastMediaPoll = now
+                if let np = nowPlaying, np.isPlaying {
+                    nowPlayingMonitor?.refresh()
+                }
+            }
+            return
+        }
         guard sessionActive else { return }
         let primaryID = CGMainDisplayID()
         if !hiddenByUser, lastDisplayID != primaryID,
@@ -1472,8 +1601,53 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func screenChanged(_ note: Notification) { render(animate: false) }
-    @objc private func suspend(_ note: Notification) { if note.name == NSWorkspace.willSleepNotification { sleeping = true } else { foregroundSession = false }; sessionActive = false; stopTimerAlarm(); store.clear(); displayed = []; panel.orderOut(nil) }
-    @objc private func resume(_ note: Notification) { if note.name == NSWorkspace.didWakeNotification { sleeping = false } else { foregroundSession = true }; sessionActive = !sleeping && foregroundSession; battery = BatteryState.read(); render(animate: false) }
+    private func applySessionState(_ state: LockScreenSessionState) {
+        let nextMode = LockScreenDisplayPolicy.resolve(state: state, showOnLockScreen: settings.showOnLockScreen)
+        let prevMode = surfaceMode
+        surfaceMode = nextMode
+
+        if nextMode == .hidden {
+            if state.isSleeping {
+                stopTimerAlarm()
+            }
+            appliedSurfaceMode = nil
+            fixedSpace?.orderOut(panel)
+            if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
+            return
+        }
+
+        if nextMode == .lockScreen {
+            if prevMode != .lockScreen {
+                // 進入鎖定畫面：收合桌面互動卡片並關閉滑鼠點擊攔截，避免干擾 loginwindow 密碼輸入焦點。
+                expanded = false
+                expandedByHover = false
+                autoExpandedForFace = false
+                showShelf = false
+                showClipboard = false
+                showAudioOutputs = false
+                showScratchpad = false
+                panel.allowsKeyFocus = false
+                panel.ignoresMouseEvents = true
+                if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
+            }
+            render(animate: prevMode != .hidden)
+            return
+        }
+
+        // 回到一般桌面（.desktop）
+        panel.ignoresMouseEvents = false
+        if prevMode != .desktop {
+            battery = BatteryState.read()
+            // 從鎖定畫面解鎖回到桌面時，短暫清除殘留鎖定態人臉事件（已驗證綠勾除外，保留 1.2 秒回饋）。
+            if let face = activeFaceEvent, face.phase != .candidate {
+                activeFaceEvent = nil
+                activeFaceExpiry = 0
+            } else if activeFaceEvent?.phase == .candidate {
+                activeFaceExpiry = min(activeFaceExpiry, now + 1.2)
+            }
+        }
+        render(animate: prevMode == .lockScreen)
+    }
     private func displayID(_ screen: NSScreen) -> UInt32? {
         (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
@@ -1500,8 +1674,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     private func render(animate: Bool) {
-        guard sessionActive, !hiddenByUser, !hiddenForFaceEnrollment else {
-            panel.orderOut(nil)
+        guard surfaceMode != .hidden, !hiddenByUser, !hiddenForFaceEnrollment else {
+            appliedSurfaceMode = nil
+            fixedSpace?.orderOut(panel)
             if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
             return
         }
@@ -1515,12 +1690,60 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         guard let display = IslandPlacement.select(displays, preferred: lastDisplayID,
                                                     main: CGMainDisplayID())
-        else { panel.orderOut(nil); return }
+        else { appliedSurfaceMode = nil; fixedSpace?.orderOut(panel); return }
+
+        lastDisplayID = display.id
+        lastTimerText = activeTimer?.formattedRemaining(now: now) ?? ""
+
+        // 鎖定畫面模式：置頂居中呈現於獨立 Space（level = 401），搭配 CGSOrderWindow 強制合成上架。
+        if surfaceMode == .lockScreen {
+            let canvasW = min(display.screenFrame.width, Self.canvasSize.width)
+            let canvasH = min(display.screenFrame.height, Self.canvasSize.height)
+            let canvasFrame = CGRect(
+                x: (display.screenFrame.midX - canvasW / 2).rounded(),
+                y: display.screenFrame.maxY - canvasH,
+                width: canvasW,
+                height: canvasH
+            )
+            if canvasFrame != lastCanvasFrame {
+                lastCanvasFrame = canvasFrame
+                panel.setFrame(canvasFrame, display: true)
+            }
+            let lockPillSize: CGSize
+            if let face = activeFaceEvent, face.phase != .stopped {
+                lockPillSize = CGSize(width: 196, height: 32)
+            } else if activeTimer != nil || nowPlaying != nil {
+                lockPillSize = CGSize(width: 164, height: 30)
+            } else {
+                lockPillSize = CGSize(width: 132, height: 28)
+            }
+            panel.ignoresMouseEvents = true
+            panel.allowsKeyFocus = false
+            dropContainer.restrictHitTesting = false
+            dropContainer.activeHitRect = .zero
+
+            syncViewModel(
+                insideNotch: false,
+                notchWidth: nil,
+                pillSize: lockPillSize,
+                topPadding: 6,
+                useFixedCanvas: true,
+                visible: true,
+                animate: animate && appliedSurfaceMode == .lockScreen
+            )
+            panel.layoutIfNeeded()
+            panel.displayIfNeeded()
+            if appliedSurfaceMode != .lockScreen || !panel.isVisible {
+                fixedSpace?.pinToLockScreen(panel)
+                appliedSurfaceMode = .lockScreen
+            }
+            CATransaction.flush()
+            return
+        }
 
         let capsuleMode = resolveCapsuleMode()
         let hasLiveContent = capsuleMode != .idle
-        lastDisplayID = display.id
-        lastTimerText = activeTimer?.formattedRemaining(now: now) ?? ""
+        panel.ignoresMouseEvents = false
 
         if display.notch == nil && settings.topMenuBarMode {
             let leftMax = leftMenuMonitor.frontmostMenuMaxX(in: display.screenFrame)
@@ -1532,7 +1755,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 secondaryCount: max(0, displayed.count - 1),
                 leftMenuMaxX: leftMax,
                 idleWidth: CGFloat(settings.idleCapsuleWidth)
-            ) else { panel.orderOut(nil); return }
+            ) else { appliedSurfaceMode = nil; fixedSpace?.orderOut(panel); return }
 
             // 固定透明大畫布對齊螢幕最頂正中央；所有寬高伸縮與圓角過衝皆由 SwiftUI 彈簧在畫布內 60fps 完成。
             let canvasW = min(display.screenFrame.width, Self.canvasSize.width)
@@ -1569,11 +1792,11 @@ final class Controller: NSObject, NSApplicationDelegate {
                 topPadding: topPad,
                 useFixedCanvas: true,
                 visible: shouldShowPill,
-                animate: animate && panel.isVisible
+                animate: animate && appliedSurfaceMode == .desktop && panel.isVisible
             )
-            if !panel.isVisible {
-                panel.orderFrontRegardless()
-                fixedSpace?.pin(panel)
+            if appliedSurfaceMode != .desktop || !panel.isVisible {
+                fixedSpace?.pinToDesktop(panel)
+                appliedSurfaceMode = .desktop
             }
             syncOutsideClickMonitor()
         } else {
@@ -1582,7 +1805,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 expanded: expanded,
                 hasActivity: hasLiveContent,
                 secondaryCount: max(0, displayed.count - 1)
-            ) else { panel.orderOut(nil); return }
+            ) else { appliedSurfaceMode = nil; fixedSpace?.orderOut(panel); return }
             lastCanvasFrame = .zero
             dropContainer.restrictHitTesting = false
             dropContainer.activeHitRect = .zero
@@ -1593,23 +1816,25 @@ final class Controller: NSObject, NSApplicationDelegate {
                 topPadding: 0,
                 useFixedCanvas: false,
                 visible: true,
-                animate: animate && panel.isVisible
+                animate: animate && appliedSurfaceMode == .desktop && panel.isVisible
             )
-            let animated = animate && panel.isVisible && !IslandMotion.reduceMotion
+            let animated = animate && appliedSurfaceMode == .desktop && panel.isVisible && !IslandMotion.reduceMotion
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = animated ? 0.24 : 0
                 context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().setFrame(frame, display: true)
             }
-            if !panel.isVisible {
-                panel.orderFrontRegardless()
-                fixedSpace?.pin(panel)
+            if appliedSurfaceMode != .desktop || !panel.isVisible {
+                fixedSpace?.pinToDesktop(panel)
+                appliedSurfaceMode = .desktop
             }
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
         stopTimerAlarm()
         keepAwake.disable()
+        lockScreenMonitor.stop()
+        fixedSpace?.teardown()
         hotkeyManager?.unregisterAll()
         if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor); outsideClickMonitor = nil }
         hoverWorkItem?.cancel()
