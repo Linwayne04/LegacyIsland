@@ -915,10 +915,20 @@ final class KeepAwakeController {
     }
 }
 
-// 透過 Darwin host_statistics64 讀取即時 CPU 與記憶體使用率（僅在展開微儀表板時呼叫，閒置零耗電）。
+// 透過 Darwin host_statistics64、IOAccelerator 與 AppleSMC 讀取即時 CPU、RAM、GPU 與 CPU 溫度
+// （僅在展開微儀表板時呼叫，閒置零耗電；不需 sudo、不啟動外部子程序）。
 struct SystemPerfSnapshot: Equatable {
     let cpuPercent: Int
     let memoryPercent: Int
+    let gpuPercent: Int?
+    let cpuTempCelsius: Double?
+
+    init(cpuPercent: Int, memoryPercent: Int, gpuPercent: Int? = nil, cpuTempCelsius: Double? = nil) {
+        self.cpuPercent = cpuPercent
+        self.memoryPercent = memoryPercent
+        self.gpuPercent = gpuPercent
+        self.cpuTempCelsius = cpuTempCelsius
+    }
 }
 
 final class SystemPerfReader {
@@ -926,11 +936,140 @@ final class SystemPerfReader {
     private var prevSystem: UInt64 = 0
     private var prevIdle: UInt64 = 0
     private var prevNice: UInt64 = 0
+    private var smcConn: io_connect_t = 0
+    private var cachedTempKey: (fourCC: UInt32, size: UInt32, type: UInt32)?
+
+    init() {
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+        if svc != 0 {
+            defer { IOObjectRelease(svc) }
+            var conn: io_connect_t = 0
+            if IOServiceOpen(svc, mach_task_self_, 0, &conn) == KERN_SUCCESS {
+                smcConn = conn
+            }
+        }
+    }
+
+    deinit {
+        if smcConn != 0 {
+            IOServiceClose(smcConn)
+            smcConn = 0
+        }
+    }
 
     func read() -> SystemPerfSnapshot {
         let cpu = readCPUPercent()
         let mem = readMemoryPercent()
-        return SystemPerfSnapshot(cpuPercent: cpu, memoryPercent: mem)
+        let gpu = readGPUPercent()
+        let temp = readCPUTemperature()
+        return SystemPerfSnapshot(cpuPercent: cpu, memoryPercent: mem, gpuPercent: gpu, cpuTempCelsius: temp)
+    }
+
+    // 透過 IOKit IOAccelerator PerformanceStatistics 讀取即時 GPU 使用率（相容 Intel HD／AMD／Apple Silicon）。
+    private func readGPUPercent() -> Int? {
+        var iter: io_iterator_t = 0
+        guard let matching = IOServiceMatching("IOAccelerator"),
+              IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iter) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(iter) }
+
+        var best: Int? = nil
+        var svc = IOIteratorNext(iter)
+        while svc != 0 {
+            defer {
+                IOObjectRelease(svc)
+                svc = IOIteratorNext(iter)
+            }
+            var propsRef: Unmanaged<CFMutableDictionary>?
+            guard IORegistryEntryCreateCFProperties(svc, &propsRef, kCFAllocatorDefault, 0) == KERN_SUCCESS,
+                  let dict = propsRef?.takeRetainedValue() as? [String: Any],
+                  let perf = dict["PerformanceStatistics"] as? [String: Any] else {
+                continue
+            }
+            for key in ["Device Utilization %", "Renderer Utilization %", "Device Unit 0 Utilization %"] {
+                if let num = perf[key] as? NSNumber {
+                    let clamped = min(100, max(0, num.intValue))
+                    best = best.map { max($0, clamped) } ?? clamped
+                    break
+                }
+            }
+        }
+        return best
+    }
+
+    // 透過標準 80-byte AppleSMC 結構讀取 CPU 封裝／核心溫度（sp78 / flt 皆支援）。
+    private func readCPUTemperature() -> Double? {
+        guard smcConn != 0 else { return nil }
+        if let cached = cachedTempKey, let val = readSMCTemp(fourCC: cached.fourCC, size: cached.size, type: cached.type) {
+            return val
+        }
+        for keyStr in ["TC0D", "TC0P", "TC0E", "TC0F", "TC0H", "TCXC", "TC0C", "TC1C"] {
+            let code = Self.fourCC(keyStr)
+            guard let info = querySMCKeyInfo(fourCC: code), info.size > 0,
+                  let val = readSMCTemp(fourCC: code, size: info.size, type: info.type) else {
+                continue
+            }
+            cachedTempKey = (code, info.size, info.type)
+            return val
+        }
+        return nil
+    }
+
+    private func smcCall(_ input: inout [UInt8]) -> [UInt8]? {
+        var output = [UInt8](repeating: 0, count: 80)
+        var outSize = 80
+        let rc = IOConnectCallStructMethod(smcConn, 2, &input, 80, &output, &outSize)
+        guard rc == KERN_SUCCESS, output[40] == 0 else { return nil }
+        return output
+    }
+
+    private func querySMCKeyInfo(fourCC: UInt32) -> (size: UInt32, type: UInt32)? {
+        var inp = [UInt8](repeating: 0, count: 80)
+        Self.writeLE32(&inp, offset: 0, value: fourCC)
+        inp[42] = 9 // kSMCGetKeyInfo
+        guard let out = smcCall(&inp) else { return nil }
+        return (Self.readLE32(out, offset: 28), Self.readLE32(out, offset: 32))
+    }
+
+    private func readSMCTemp(fourCC: UInt32, size: UInt32, type: UInt32) -> Double? {
+        var req = [UInt8](repeating: 0, count: 80)
+        Self.writeLE32(&req, offset: 0, value: fourCC)
+        Self.writeLE32(&req, offset: 28, value: size)
+        req[42] = 5 // kSMCReadKey
+        guard let out = smcCall(&req) else { return nil }
+
+        let temp: Double
+        if type == Self.fourCC("sp78"), size >= 2 {
+            let raw = Int16(bitPattern: (UInt16(out[48]) << 8) | UInt16(out[49]))
+            temp = Double(raw) / 256.0
+        } else if type == Self.fourCC("flt "), size >= 4 {
+            temp = Double(Float(bitPattern: Self.readLE32(out, offset: 48)))
+        } else {
+            return nil
+        }
+        guard temp.isFinite, temp >= 5.0, temp <= 125.0 else { return nil }
+        return temp
+    }
+
+    private static func fourCC(_ s: String) -> UInt32 {
+        var r: UInt32 = 0
+        for b in s.utf8.prefix(4) { r = (r << 8) | UInt32(b) }
+        return r
+    }
+
+    private static func writeLE32(_ buf: inout [UInt8], offset: Int, value: UInt32) {
+        buf[offset] = UInt8(value & 0xff)
+        buf[offset + 1] = UInt8((value >> 8) & 0xff)
+        buf[offset + 2] = UInt8((value >> 16) & 0xff)
+        buf[offset + 3] = UInt8((value >> 24) & 0xff)
+    }
+
+    private static func readLE32(_ buf: [UInt8], offset: Int) -> UInt32 {
+        UInt32(buf[offset])
+            | (UInt32(buf[offset + 1]) << 8)
+            | (UInt32(buf[offset + 2]) << 16)
+            | (UInt32(buf[offset + 3]) << 24)
     }
 
     private func readCPUPercent() -> Int {

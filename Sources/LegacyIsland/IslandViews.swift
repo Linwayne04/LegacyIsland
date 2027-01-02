@@ -1094,109 +1094,99 @@ private struct AudioOutputPickerView: View {
     }
 }
 
-// 閒置展開時的桌面指令中心（即時 CPU／RAM／磁碟／上下行網速／電量＋快速計時籌碼＋五大原生工具鈕）。
+// 閒置展開時的桌面微儀表板（顯示 CPU／RAM／GPU／CPU 溫度／網路速度／電量，下方為四顆經典方塊快捷鈕）。
 private struct IdleDashboardView: View {
     let batteryPercent: Int?
     let batteryAC: Bool
     let batteryTimeText: String?
     let perf: SystemPerfSnapshot
     let netSpeed: NetworkSpeedSnapshot
-    let disk: DiskStorageSnapshot?
     let keepAwakeActive: Bool
     let keepAwakeRemaining: String?
-    let micMuted: Bool
     let shelfCount: Int
     let clipboardCount: Int
-    let hasScratchpadContent: Bool
-    let onQuickTimer: (Int) -> Void
+    let onPomodoro: () -> Void
     let onShelf: () -> Void
     let onClipboard: () -> Void
-    let onAudio: () -> Void
-    let onScratchpad: () -> Void
     let onKeepAwake: () -> Void
-    let onOpenStorage: () -> Void
+
+    private var tempColor: Color {
+        guard let t = perf.cpuTempCelsius else { return .white.opacity(0.6) }
+        if t >= 85 { return .red }
+        if t >= 68 { return .orange }
+        return .green
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // 第一列：CPU / RAM / 磁碟可用 / 電池
-            HStack(spacing: 8) {
+            // 第一列：CPU / RAM / GPU / CPU 溫度
+            HStack(spacing: 10) {
                 HStack(spacing: 3) {
                     Image(systemName: "cpu")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.cyan)
                     Text("CPU \(perf.cpuPercent)%")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
                 }
                 HStack(spacing: 3) {
                     Image(systemName: "memorychip")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.purple)
                     Text("RAM \(perf.memoryPercent)%")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
                 }
-                if let d = disk {
-                    Button(action: onOpenStorage) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "internaldrive")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundColor(d.isLowSpace ? .orange : .white.opacity(0.75))
-                            Text(d.formattedFree)
-                                .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
-                                .foregroundColor(d.isLowSpace ? .orange : .white.opacity(0.85))
-                        }
-                    }.buttonStyle(.plain)
+                if let gpu = perf.gpuPercent {
+                    HStack(spacing: 3) {
+                        Image(systemName: "cube.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(.mint)
+                        Text("GPU \(gpu)%")
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded).monospacedDigit())
+                    }
                 }
                 Spacer(minLength: 0)
-                if micMuted {
-                    Image(systemName: "mic.slash.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(.red)
+                if let temp = perf.cpuTempCelsius {
+                    HStack(spacing: 2.5) {
+                        Image(systemName: "thermometer")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(tempColor)
+                        Text("\(Int(temp.rounded()))°C")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundColor(tempColor)
+                    }
                 }
+            }
+            .foregroundColor(.white.opacity(0.9))
+
+            // 第二列：即時網路上下行速度 / 電量
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("↓ \(netSpeed.formattedDown)")
+                        .foregroundColor(.cyan.opacity(0.92))
+                    Text("↑ \(netSpeed.formattedUp)")
+                        .foregroundColor(.green.opacity(0.9))
+                }
+                .font(.system(size: 10, weight: .medium, design: .rounded).monospacedDigit())
+                .lineLimit(1)
+                Spacer(minLength: 0)
                 if let pct = batteryPercent {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 3.5) {
                         Image(systemName: batteryAC ? "bolt.fill" : "battery.75")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundColor(batteryAC ? .green : (pct <= 20 ? .orange : .white.opacity(0.85)))
-                        Text(batteryTimeText.map { "\(pct)% \($0)" } ?? "\(pct)%")
-                            .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                        Text(batteryTimeText.map { "\(pct)% · \($0)" } ?? "\(pct)%")
+                            .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
                             .lineLimit(1)
                     }
                 }
             }
             .foregroundColor(.white.opacity(0.88))
 
-            // 第二列：即時上下行網速 + 快速倒數預設（3/5/15/25 分）
-            HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    Text("↓\(netSpeed.formattedDown)")
-                        .foregroundColor(.cyan.opacity(0.92))
-                    Text("↑\(netSpeed.formattedUp)")
-                        .foregroundColor(.green.opacity(0.9))
-                }
-                .font(.system(size: 9.5, weight: .medium, design: .rounded).monospacedDigit())
-                .lineLimit(1)
-                Spacer(minLength: 0)
-                HStack(spacing: 4) {
-                    ForEach([3, 5, 15, 25], id: \.self) { mins in
-                        Button(action: { onQuickTimer(mins) }) {
-                            Text("\(mins)分")
-                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .foregroundColor(.orange)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2.5)
-                                .background(Color.orange.opacity(0.16))
-                                .clipShape(Capsule())
-                        }.buttonStyle(.plain)
-                    }
-                }
-            }
-
-            // 第三列：五大快捷工具
-            HStack(spacing: 6) {
+            // 下方四個方塊：番茄鐘 / 托盤 / 剪貼簿 / 防休眠
+            HStack(spacing: 8) {
+                quickPill(icon: "timer", title: "番茄鐘", active: false, tint: .orange, action: onPomodoro)
                 quickPill(icon: "tray.full.fill", title: shelfCount > 0 ? "托盤 \(shelfCount)" : "托盤", active: shelfCount > 0, tint: .cyan, action: onShelf)
                 quickPill(icon: "doc.on.clipboard", title: clipboardCount > 0 ? "剪貼 \(clipboardCount)" : "剪貼簿", active: false, tint: .indigo, action: onClipboard)
-                quickPill(icon: "airplayaudio", title: "音訊", active: false, tint: .green, action: onAudio)
-                quickPill(icon: "note.text", title: "便條", active: hasScratchpadContent, tint: .orange, action: onScratchpad)
                 quickPill(
                     icon: "cup.and.saucer.fill",
                     title: keepAwakeActive ? (keepAwakeRemaining ?? "防休眠") : "防休眠",
@@ -1733,20 +1723,14 @@ struct IslandView: View {
                 batteryTimeText: model.batteryTimeText,
                 perf: model.perf,
                 netSpeed: model.networkSpeed,
-                disk: model.diskStorage,
                 keepAwakeActive: model.keepAwakeActive,
                 keepAwakeRemaining: model.keepAwakeRemaining,
-                micMuted: model.micMuteState?.isMuted ?? false,
                 shelfCount: model.shelfItems.count,
                 clipboardCount: model.clipboardEntries.count,
-                hasScratchpadContent: !model.scratchpadText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                onQuickTimer: model.onQuickStartTimer,
+                onPomodoro: model.onQuickStartPomodoro,
                 onShelf: model.onQuickToggleShelf,
                 onClipboard: model.onQuickToggleClipboard,
-                onAudio: model.onToggleAudioOutputs,
-                onScratchpad: model.onToggleScratchpad,
-                onKeepAwake: model.onQuickToggleKeepAwake,
-                onOpenStorage: model.onOpenStorageFinder
+                onKeepAwake: model.onQuickToggleKeepAwake
             )
         } else if !model.expanded && !model.shelfItems.isEmpty {
             HStack(spacing: 0) {

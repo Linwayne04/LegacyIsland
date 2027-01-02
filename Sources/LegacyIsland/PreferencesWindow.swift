@@ -100,7 +100,7 @@ private struct PreferencesView: View {
                             .foregroundColor(.secondary)
                         Slider(value: $settings.idleCapsuleWidth, in: 84...140, step: 2)
                     }
-                    Toggle("閒置展開顯示桌面指令中心（CPU／RAM／磁碟／網速／快捷鈕）", isOn: $settings.showIdleDashboard)
+                    Toggle("閒置展開顯示桌面微儀表板（CPU／RAM／GPU／溫度／網速／電量與四大快捷鈕）", isOn: $settings.showIdleDashboard)
                     Toggle("展開時點擊外部自動收合", isOn: $settings.clickOutsideToCollapse)
                     Toggle("滑鼠懸停膠囊預覽展開（Hover-to-Peek）", isOn: $settings.hoverToPeek)
                     Toggle("全螢幕影片／App 隱藏選單列時自動隱藏閒置膠囊", isOn: $settings.hideIdleInFullScreen)

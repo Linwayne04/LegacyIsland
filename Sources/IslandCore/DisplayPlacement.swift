@@ -126,9 +126,9 @@ public enum IslandPlacement {
         if expanded {
             switch mode {
             case .idle:
-                // 展開閒置膠囊顯示桌面微儀表板（CPU／RAM／磁碟／即時網速／電量＋計時捷徑＋五大工具鈕）。
-                targetWidth = 340
-                targetHeight = 156
+                // 展開閒置膠囊顯示桌面微儀表板（CPU／RAM／GPU／CPU 溫度／網速／電量＋四大快捷方塊）。
+                targetWidth = 336
+                targetHeight = 148
             case .music:
                 targetWidth = 316
                 targetHeight = 128
